@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-drag-start"
+description = "Enables the drag_start command without any pre-configured scope."
+commands.allow = ["drag_start"]
+
+[[permission]]
+identifier = "deny-drag-start"
+description = "Denies the drag_start command without any pre-configured scope."
+commands.deny = ["drag_start"]
