@@ -125,6 +125,16 @@ function freeName(prefix: string, used: string[]) {
   return `${prefix}-${n}`;
 }
 
+/** 국내 코드는 숫자로, 미국 코드는 영문만으로 되어 있다. 알 수 없으면 고른 값을 쓴다. */
+function marketOf(symbol: string, chosen: string) {
+  if (/^[A-Z][A-Z.-]*$/i.test(symbol)) return "us";
+  return /^\d/.test(symbol) ? "kr" : chosen;
+}
+
+function syncMarket() {
+  $("market").value = marketOf($("symbol").value.trim(), $("market").value);
+}
+
 function fillPet() {
   const pet = settings.pets[current];
   const names = settings.pets.map((p, i) => new Option(`${i + 1}. ${p.symbol}`, String(i), false, i === current));
@@ -133,6 +143,7 @@ function fillPet() {
   $("quoteProvider").value = pet.quoteProvider;
   $("market").value = pet.market;
   $("symbol").value = pet.symbol;
+  syncMarket();
   $("basisMode").value = pet.basis.mode;
   $("holdingsProvider").value = pet.basis.holdingsProvider === pet.quoteProvider ? "" : (pet.basis.holdingsProvider ?? "");
   $("startPrice").value = pet.basis.startPrice;
@@ -185,6 +196,7 @@ function readCharacter(): Character {
 
 /** 폼의 값을 편집 중인 설정에 덮어쓴다. 화면에 없는 항목은 그대로 둔다. */
 function readForm() {
+  syncMarket();
   const next = settings;
   const pet = next.pets[current];
   pet.quoteProvider = $("quoteProvider").value;
@@ -304,6 +316,7 @@ $("pet").addEventListener("change", () =>
     await showPet(next);
   }),
 );
+for (const id of ["symbol", "market"]) $(id).addEventListener("change", syncMarket);
 $("addPet").addEventListener("click", () =>
   void run(async () => {
     readForm();
