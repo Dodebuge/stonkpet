@@ -16,8 +16,12 @@
           <select id="market"><option value="kr">국내 (KRW)</option><option value="us">미국 (USD)</option></select>
         </label>
         <label>종목 코드 <input id="symbol" required maxlength="12" pattern="[A-Za-z0-9.\-]+" /></label>
+        <label>기준
+          <select id="basisMode"><option value="manual">시작가</option><option value="average">평단가</option></select>
+        </label>
         <label>시작가 <input id="startPrice" required inputmode="decimal" pattern="[0-9]+(\.[0-9]+)?" /></label>
         <button type="button" id="fillPrice">현재가로 채우기</button>
+        <p class="note">평단가 기준이면 연결한 계좌에서 5분마다 조회합니다. 보유하지 않은 종목이면 시작가를 씁니다. 수수료와 세금은 반영하지 않습니다.</p>
       </fieldset>
 
       <fieldset>
@@ -35,13 +39,15 @@
 
       <fieldset>
         <legend>증권사</legend>
-        <p class="note">토스증권 키는 이 PC의 OS 보안 저장소에만 저장하고 다시 보여 주지 않습니다. 시세 조회에만 쓰며 주문 기능은 없습니다. 토스증권 설정 &gt; Open API에서 이 PC의 IP를 허용해야 합니다.</p>
+        <p class="note">토스증권 키는 이 PC의 OS 보안 저장소에만 저장하고 다시 보여 주지 않습니다. 시세와 평단가 조회에만 쓰며 주문 기능은 없습니다. 토스증권 설정 &gt; Open API에서 이 PC의 IP를 허용해야 합니다.</p>
         <p>토스증권: <strong id="tossStatus"></strong></p>
         <label>Client ID <input id="tossId" type="password" autocomplete="off" spellcheck="false" /></label>
         <label>Client Secret <input id="tossSecret" type="password" autocomplete="off" spellcheck="false" /></label>
         <button type="button" id="tossConnect">연결하고 키 저장</button>
         <button type="button" id="tossTest">연결 시험</button>
         <button type="button" id="tossDisconnect">연결 해제</button>
+        <p><label>평단가를 조회할 계좌 <select id="tossAccount" disabled></select></label>
+        <button type="button" id="tossAccounts">계좌 불러오기</button></p>
       </fieldset>
 
       <fieldset>
@@ -50,7 +56,7 @@
           <select id="dreamBasis">
             <option value="auto">자동</option>
             <option value="lastSession">직전 장</option>
-            <option value="average">평단가 (모의 시세만)</option>
+            <option value="average">평단가</option>
           </select>
         </label>
         <label>장 마감 기준

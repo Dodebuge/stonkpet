@@ -19,7 +19,7 @@ interface Settings {
     symbol: string;
     character: string;
     quoteProvider: string;
-    basis: { startPrice: string; currency: string };
+    basis: { mode: string; startPrice: string; currency: string; holdingsProvider: string | null };
   }[];
   dream: { basis: string };
   characters: Record<string, Character>;
@@ -119,6 +119,7 @@ function fill() {
   $("quoteProvider").value = pet.quoteProvider;
   $("market").value = pet.market;
   $("symbol").value = pet.symbol;
+  $("basisMode").value = pet.basis.mode;
   $("startPrice").value = pet.basis.startPrice;
   $("basePath").value = character.basePath;
   $("displaySize").value = String(character.displaySize);
@@ -159,6 +160,8 @@ function readForm(): Settings {
   pet.quoteProvider = $("quoteProvider").value;
   pet.market = $("market").value;
   pet.symbol = $("symbol").value.trim().toUpperCase();
+  pet.basis.mode = $("basisMode").value;
+  pet.basis.holdingsProvider = pet.basis.mode === "average" ? pet.quoteProvider : null;
   pet.basis.startPrice = $("startPrice").value.trim();
   pet.basis.currency = pet.market === "kr" ? "KRW" : "USD";
   next.characters[pet.character] = readCharacter();
@@ -188,7 +191,47 @@ async function showToss() {
   $("tossStatus").textContent = connected ? "키 등록됨" : "연결 안 됨";
   $<HTMLButtonElement>("tossTest").disabled = !connected;
   $<HTMLButtonElement>("tossDisconnect").disabled = !connected;
+  $<HTMLButtonElement>("tossAccounts").disabled = !connected;
+  if (!connected) showAccounts([]);
 }
+
+interface Account {
+  seq: number;
+  label: string;
+  selected: boolean;
+}
+
+function showAccounts(accounts: Account[]) {
+  const select = $<HTMLSelectElement>("tossAccount");
+  select.replaceChildren(...accounts.map((a) => new Option(a.label, String(a.seq), false, a.selected)));
+  if (!accounts.some((a) => a.selected)) select.selectedIndex = -1;
+  select.disabled = accounts.length === 0;
+}
+
+$("tossAccounts").addEventListener("click", () =>
+  void run(async () => {
+    say("계좌를 불러오는 중...");
+    const accounts = await invoke<Account[]>("toss_accounts");
+    showAccounts(accounts);
+    say(accounts.length ? "평단가를 조회할 계좌를 고르세요" : "조회할 수 있는 계좌가 없습니다");
+  }),
+);
+$("tossAccount").addEventListener("change", () =>
+  void run(async () => {
+    await invoke("select_toss_account", { seq: Number($("tossAccount").value) });
+    say("계좌를 저장했습니다");
+  }),
+);
+// 메뉴에서 기준을 바꿨으면 열려 있던 설정 창에도 반영한다.
+window.addEventListener("focus", () =>
+  void run(async () => {
+    if (!settings) return;
+    const { mode, holdingsProvider } = (await invoke<Settings>("get_settings")).pets[0].basis;
+    const basis = settings.pets[0].basis;
+    if (mode !== basis.mode) $("basisMode").value = mode;
+    Object.assign(basis, { mode, holdingsProvider });
+  }),
+);
 
 $("tossConnect").addEventListener("click", () =>
   void run(async () => {
