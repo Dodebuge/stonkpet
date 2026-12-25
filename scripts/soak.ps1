@@ -1,11 +1,11 @@
 ﻿# 실행 중인 StockPet의 메모리와 CPU를 주기적으로 기록한다 (설계서 12장 M5의 24시간 시험, Windows 전용).
 #
-#   powershell -ExecutionPolicy Bypass -File scripts/soak.ps1              # 24시간, 10분 간격
-#   powershell -ExecutionPolicy Bypass -File scripts/soak.ps1 -Minutes 30 -Every 60
+#   powershell -ExecutionPolicy Bypass -File scripts/soak.ps1              # 24시간, 1분 간격
+#   powershell -ExecutionPolicy Bypass -File scripts/soak.ps1 -Minutes 90 -Every 20
 #
 # 앱을 먼저 실행해 둔다. 끝나면 처음과 마지막 1/4 구간의 평균 메모리를 비교한다. 1/4 구간끼리
-# 비교하므로 잠깐 오르내리는 값에는 흔들리지 않는다.
-param([double]$Minutes = 1440, [int]$Every = 600, [string]$Out = "$env:TEMP\stockpet-soak.csv")
+# 비교하므로 잠깐 오르내리는 값에는 흔들리지 않는다. AppMB는 웹뷰를 뺀 앱 자체의 메모리다.
+param([double]$Minutes = 1440, [int]$Every = 60, [string]$Out = "$env:TEMP\stockpet-soak.csv")
 
 $app = Get-Process stockpet -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $app) { Write-Error "StockPet을 먼저 실행하세요"; exit 1 }
@@ -31,6 +31,7 @@ do {
         Time      = Get-Date -Format s
         Processes = @($family).Count
         PrivateMB = [math]::Round(($family | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB, 1)
+        AppMB     = [math]::Round(($family | Where-Object Id -eq $app.Id).PrivateMemorySize64 / 1MB, 1)
         CpuSec    = [math]::Round(($family | Measure-Object CPU -Sum).Sum, 1)
         Handles   = ($family | Measure-Object HandleCount -Sum).Sum
     }
