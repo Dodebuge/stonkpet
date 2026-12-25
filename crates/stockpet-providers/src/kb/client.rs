@@ -201,8 +201,6 @@ struct UsHoldingsBody {
 #[derive(Deserialize)]
 struct UsHolding {
     is_cd: String,
-    /// 거래소 코드. 미국 외 시장도 섞여 온다.
-    mkt_clsf: String,
     frgn_hld_q_p6: String,
     byng_avr_prc_p4: String,
 }
@@ -466,7 +464,12 @@ impl KbClient {
                 result => result?,
             };
             for row in &body.records {
-                if US_EXCHANGES.contains(&row.mkt_clsf.trim()) {
+                // 시장 구분값의 목록이 명세에 없어 코드 모양으로 가린다. 홍콩, 일본, 중국은 숫자다.
+                if row
+                    .is_cd
+                    .trim()
+                    .starts_with(|c: char| c.is_ascii_alphabetic())
+                {
                     let (price, quantity) = (&row.byng_avr_prc_p4, &row.frgn_hld_q_p6);
                     let (price, quantity) = (number(price)?, number(quantity)?);
                     hold(&mut held, Market::Us, row.is_cd.trim(), price, quantity);

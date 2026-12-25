@@ -407,7 +407,14 @@ impl Track {
         if self.average != average {
             self.dream.reset();
             if use_average && average == Average::NotHeld {
-                notices.push("보유하지 않은 종목이라 시작가를 기준으로 합니다".into());
+                let market = match pet.market {
+                    Market::Kr => "국내",
+                    Market::Us => "미국",
+                };
+                notices.push(format!(
+                    "{market} 보유 종목에 {}이(가) 없어 시작가를 기준으로 합니다",
+                    pet.symbol
+                ));
             }
             self.average = average;
         }
