@@ -40,7 +40,7 @@ mod fullscreen {
     use tauri::WebviewWindow;
 
     #[derive(Default)]
-    pub struct Fullscreen;
+    pub struct Fullscreen {}
 
     impl Fullscreen {
         pub fn covers(&mut self, _: &WebviewWindow) -> bool {
