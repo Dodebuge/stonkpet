@@ -6,3 +6,11 @@
 
 # RustRover: keep shared run configs in .run/, ignore the rest
 /.idea/
+
+# 키와 사용자 이미지는 커밋하지 않는다
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/*.zip
