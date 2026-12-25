@@ -61,7 +61,7 @@ public static class An {
    case "sleep-nightmare": return new Pose{Rot=.035*S(t),Dx=i%2==0?-1.5:1.5,Cloud=3*S(t)};
    case "confused": return new Pose{Shear=.05*S(t),Sy=1-.015*Math.Abs(S(t)),Cloud=4*S(t*2)};
    case "drag": return new Pose{Rot=.12*S(t),Dy=-13};
-   case "fall": return new Pose{Rot=.07*S(t),Sy=1.03,Sx=.98,Dx=1.5*C(t*2)};
+   case "fall": return new Pose{Dy=-5,Rot=.07*S(t),Sy=1.03,Sx=.98,Dx=1.5*C(t*2)};
    case "land": return new Pose{Sy=Q[i],Sx=1+(1-Q[i])*.35};
   } throw new ArgumentException(name); } }
 '@

@@ -177,7 +177,7 @@ fn step(
     let do_not_disturb = inner.do_not_disturb;
     let pet = inner.pet(id)?;
     let fixed = pet.pet.is_fixed();
-    if fixed {
+    if fixed && pet.pet.behavior() != Behavior::Drag {
         pet.pet.sync_pos(place.actual);
     }
     let frame = Frame {
@@ -202,7 +202,7 @@ fn step(
     drop(inner);
 
     let target = PhysicalPosition::new(pos.0.round() as i32, pos.1.round() as i32);
-    if !fixed && shown.placed != Some(target) && window.set_position(target).is_ok() {
+    if (dragging || !fixed) && shown.placed != Some(target) && window.set_position(target).is_ok() {
         shown.placed = Some(target);
     }
     if !dragging {

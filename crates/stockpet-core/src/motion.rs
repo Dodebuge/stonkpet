@@ -2,7 +2,7 @@
 //!
 //! 바깥 상황([`Env`])과 경과 시간을 받아 [`Behavior`]를 바꾸고 창의 왼쪽 위 좌표를
 //! 계산한다. 좌표는 물리 픽셀, 속도 상수는 논리 픽셀이며 모니터 배율을 곱해 쓴다.
-//! 고정 모드에서는 좌표를 바꾸지 않고 행동만 진행한다.
+//! 고정 모드에서는 사용자가 끌 때만 좌표를 바꾸고, 걷기와 낙하는 제자리에서 진행한다.
 
 use crate::behavior::{transition, Behavior, Event};
 use crate::mood::Mood;
@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const GRAVITY: f64 = 2400.0; // 논리 픽셀/초²
+/// 고정 모드에서 제자리 낙하 동작을 보여 주는 시간(초).
+const FIXED_FALL: f64 = 0.6;
 const THROW_WINDOW: Duration = Duration::from_millis(100);
 
 type Point = (f64, f64);
@@ -70,6 +72,8 @@ pub struct Pet {
     /// 다음 걷기까지 남은 시간. `None`이면 다음 프레임에 새로 뽑는다.
     wait: Option<f64>,
     walk_left: f64,
+    /// 고정 모드에서 낙하 동작이 끝날 때까지 남은 시간.
+    fall_left: f64,
     land_left: f64,
     velocity: Point,
     grab_offset: Option<Point>,
@@ -87,6 +91,7 @@ impl Default for Pet {
             last_mood: Mood::Calm,
             wait: None,
             walk_left: 0.0,
+            fall_left: 0.0,
             land_left: 0.0,
             velocity: (0.0, 0.0),
             grab_offset: None,
@@ -123,7 +128,7 @@ impl Pet {
     }
 
     pub fn start_drag(&mut self) {
-        if !self.fixed && self.apply(Event::Grab) {
+        if self.apply(Event::Grab) {
             self.grab_offset = None;
             self.trail.clear();
         }
@@ -132,6 +137,7 @@ impl Pet {
     pub fn release(&mut self) {
         if self.apply(Event::Release) {
             self.velocity = throw_velocity(&self.trail);
+            self.fall_left = FIXED_FALL;
         }
     }
 
@@ -149,7 +155,7 @@ impl Pet {
         }
     }
 
-    /// 고정 모드에서는 OS가 창을 옮기므로 실제 위치를 받아 둔다.
+    /// 고정 모드에서는 끌 때 말고는 창을 옮기지 않으므로 실제 위치를 받아 둔다.
     pub fn sync_pos(&mut self, pos: Point) {
         self.pos = Some(pos);
     }
@@ -192,14 +198,20 @@ impl Pet {
                 }
             }
             Behavior::Fall => {
-                self.velocity.1 += GRAVITY * f.scale * f.dt;
-                x += self.velocity.0 * f.dt;
-                y += self.velocity.1 * f.dt;
-                if x < b.left || x > b.right {
-                    x = x.clamp(b.left, b.right);
-                    self.velocity.0 *= -0.5;
-                }
-                if y >= b.floor && self.apply(Event::HitFloor) {
+                let landed = if self.fixed {
+                    self.fall_left -= f.dt;
+                    self.fall_left <= 0.0
+                } else {
+                    self.velocity.1 += GRAVITY * f.scale * f.dt;
+                    x += self.velocity.0 * f.dt;
+                    y += self.velocity.1 * f.dt;
+                    if x < b.left || x > b.right {
+                        x = x.clamp(b.left, b.right);
+                        self.velocity.0 *= -0.5;
+                    }
+                    y >= b.floor
+                };
+                if landed && self.apply(Event::HitFloor) {
                     self.land_left = f.land_secs;
                     if f.land_secs <= 0.0 {
                         self.apply(Event::LandDone);
@@ -413,15 +425,60 @@ mod tests {
     }
 
     #[test]
-    fn fixed_mode_never_moves() {
+    fn fixed_mode_moves_only_when_dragged() {
         let mut pet = at(Behavior::Idle, (300.0, 200.0));
         pet.set_fixed(true);
-        pet.start_drag();
-        assert_eq!(pet.behavior(), Behavior::Idle);
         for _ in 0..50 {
             assert_eq!(step(&mut pet, &frame(1.0, AWAKE)), (300.0, 200.0));
         }
         pet.set_fixed(false);
         assert_eq!(pet.behavior(), Behavior::Fall);
+    }
+
+    /// 자는 중, 깨어 있을 때, 연결 이상일 때 모두 집힘 → 낙하 → 착지를 거쳐 원래 상태로
+    /// 돌아간다. 돌아다닐 때는 바닥까지 떨어지고, 고정 모드에서는 놓은 자리에 남는다.
+    #[test]
+    fn every_state_is_grabbed_dropped_and_landed() {
+        let asleep = Env {
+            asleep: true,
+            ..AWAKE
+        };
+        let confused = Env {
+            confused: true,
+            ..AWAKE
+        };
+        for fixed in [false, true] {
+            for (from, env, rest) in [
+                (Behavior::Sleep, asleep, Behavior::Sleep),
+                (Behavior::Idle, AWAKE, Behavior::Idle),
+                (Behavior::Walk, AWAKE, Behavior::Idle),
+                (Behavior::Confused, confused, Behavior::Confused),
+                (Behavior::Fall, asleep, Behavior::Sleep),
+                (Behavior::Land, asleep, Behavior::Sleep),
+            ] {
+                let case = format!("{from:?} fixed={fixed}");
+                let mut pet = at(from, (100.0, 500.0));
+                pet.fixed = fixed;
+                let mut f = frame(0.02, env);
+                f.land_secs = 0.4;
+                f.cursor = (110.0, 510.0);
+                pet.start_drag();
+                step(&mut pet, &f);
+                f.cursor = (210.0, 210.0);
+                assert_eq!(step(&mut pet, &f), (200.0, 200.0), "{case}");
+                assert_eq!(pet.behavior(), Behavior::Drag, "{case}");
+                pet.release();
+                let mut seen = vec![pet.behavior()];
+                let mut pos = (0.0, 0.0);
+                for _ in 0..100 {
+                    pos = step(&mut pet, &f);
+                    if seen.last() != Some(&pet.behavior()) {
+                        seen.push(pet.behavior());
+                    }
+                }
+                assert_eq!(seen, [Behavior::Fall, Behavior::Land, rest], "{case}");
+                assert_eq!(pos.1, if fixed { 200.0 } else { 500.0 }, "{case}");
+            }
+        }
     }
 }

@@ -17,7 +17,7 @@ use stockpet_core::quote::{Market, Symbol};
 
 const SCHEMA_VERSION: u32 = 1;
 /// 캐릭터마다 웹뷰가 하나씩 늘어난다. 메모리를 재서 정한 값이다 (`docs/platform-results.md`).
-pub const MAX_PETS: usize = 2;
+pub const MAX_PETS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -365,6 +365,7 @@ impl Settings {
         };
         let parsed = serde_json::from_str::<Self>(&text)
             .map_err(|e| e.to_string())
+            .map(Self::fix_markets)
             .and_then(|s| s.validate().map(|()| s));
         match parsed {
             Ok(settings) => (settings, None),
@@ -378,6 +379,19 @@ impl Settings {
                 (Self::default(), Some(notice))
             }
         }
+    }
+
+    /// 예전 버전에서 국내로 저장된 미국 종목(`GOOG`처럼 영문만 있는 코드)을 바로잡는다.
+    /// 국내 코드에는 항상 숫자가 있다.
+    fn fix_markets(mut self) -> Self {
+        for pet in &mut self.pets {
+            let digits = pet.symbol.contains(|c: char| c.is_ascii_digit());
+            if pet.market == Market::Kr && !digits {
+                pet.market = Market::Us;
+                pet.basis.currency = Market::Us.currency().into();
+            }
+        }
+        self
     }
 
     /// 임시 파일에 모두 쓴 다음 교체한다.
@@ -437,7 +451,13 @@ mod tests {
         settings.pets[0].basis.start_price = Decimal::new(123_456, 1);
         settings.save(&path).unwrap();
         settings.save(&path).unwrap(); // 이미 있는 파일도 교체된다
-        assert_eq!(Settings::load(&path), (settings, None));
+        assert_eq!(Settings::load(&path), (settings.clone(), None));
+
+        settings.pets[0].symbol = "GOOG".into(); // 국내로 잘못 저장된 미국 종목
+        settings.save(&path).unwrap();
+        let fixed = Settings::load(&path).0.pets.remove(0);
+        assert_eq!(fixed.market, Market::Us);
+        assert_eq!(fixed.basis.currency, "USD");
 
         std::fs::write(&path, "{ broken").unwrap();
         let (loaded, notice) = Settings::load(&path);
@@ -448,6 +468,14 @@ mod tests {
             "{ broken"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 예전 설정의 "직전 장"은 종목의 기준을 따르는 값으로 읽는다.
+    #[test]
+    fn old_dream_basis_is_auto() {
+        let json = r#"{"basis":"lastSession","threshold":"0.5"}"#;
+        let dream: DreamConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(dream, DreamConfig::default());
     }
 
     #[test]
