@@ -17,7 +17,7 @@ use stockpet_core::quote::{Market, Symbol};
 
 const SCHEMA_VERSION: u32 = 1;
 /// 캐릭터마다 웹뷰가 하나씩 늘어난다. 메모리를 재서 정한 값이다 (`docs/platform-results.md`).
-pub const MAX_PETS: usize = 2;
+pub const MAX_PETS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
