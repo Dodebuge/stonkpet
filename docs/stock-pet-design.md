@@ -174,7 +174,7 @@ d의 기준은 `dream.basis`로 고른다.
 
 ### 3.3 액면분할 대응
 
-분할이나 병합이 일어나면 직접 입력한 시작가가 맞지 않게 된다. 마지막으로 저장한 가격과 새 가격의 차이가 45% 이상이면 "액면분할이나 병합이 있었는지 확인하고 시작가를 수정하세요"라고 알린다. 실제 급등락일 수도 있으므로 시작가를 자동으로 바꾸지는 않는다.
+분할이나 병합이 일어나면 직접 입력한 시작가가 맞지 않게 된다. 마지막으로 저장한 가격과 새 가격의 차이가 45% 이상이면 "액면분할이나 병합이 있었는지 확인하고 시작가를 수정하세요"라고 알린다. 실제 급등락일 수도 있으므로 시작가를 자동으로 바꾸지는 않는다. 마지막 가격은 `settings.json`과 같은 폴더의 `last-price.json`에 저장하며, 모의 시세에서는 확인하지 않는다.
 
 ## 4. 이미지
 
@@ -434,6 +434,8 @@ pub trait QuoteProvider: Send + Sync {
         events: mpsc::Sender<ProviderEvent>,
         cancel: CancellationToken,
     ) -> Result<(), ProviderError>;
+    /// 화면에 보여 줄 종목명. 제공하지 않으면 `None`.
+    async fn name(&self, symbol: &Symbol) -> Result<Option<String>, ProviderError>;
 }
 
 #[async_trait]
@@ -466,6 +468,11 @@ pub enum ProviderError {
     RateLimited { retry_after: Option<std::time::Duration> },
     #[error("unexpected response")]
     InvalidResponse,
+    #[error("unknown symbol")]
+    UnknownSymbol,
+    /// 장이 막 끝나 종가가 아직 확정되지 않았다.
+    #[error("not ready yet")]
+    NotReady,
 }
 ```
 
@@ -593,8 +600,8 @@ M0에서 위치 이동이나 항상 위가 안 되는 환경은 **고정 모드*
 - REST 주소는 `https://openapi.tossinvest.com`이고, 모든 호출과 WebSocket 연결에 `Authorization: Bearer <토큰>`을 붙인다.
 - 평단가는 보유 종목 항목의 `averagePurchasePrice`이며 **거래 통화 기준**이다.
 - 미국 장 세션은 `dayMarket`, `preMarket`, `regularMarket`, `afterMarket`이고 휴장일에는 모두 null이다. 시각은 한국 시간이다.
-- 국내 달력은 KRX와 NXT 통합 기준이다. 응답에서 정규장을 구분하는 필드 이름은 **미확인**이므로 `getKrMarketCalendar` 응답 모델을 확인한다.
-- 국내 일봉 종가가 정규장 기준인지 NXT를 포함하는지도 **미확인**이다. 정규장 마감 직후에는 당일 봉이 계속 바뀔 수 있으므로, 실제 응답으로 확인한 뒤 당일 봉을 언제 끝난 것으로 볼지 정한다.
+- 국내 달력은 KRX와 NXT 통합 기준이다. 정규장은 `integrated.regularMarket`의 `startTime`, `endTime`이고 휴장이면 null이다 (2026-12-25 공식 명세 확인).
+- 국내 일봉 종가가 정규장 기준인지 NXT를 포함하는지는 공식 명세에 없어 **미확인**이다. 우선 장 마감 1분 뒤의 당일 봉을 끝난 것으로 보고, 장 마감 뒤 실제 응답으로 확인해 조정한다.
 
 구독 요청과 체결 메시지 예시:
 
@@ -661,7 +668,7 @@ KB는 개인용 Open API가 2026년 7월 오픈베타로 시작돼 공개된 정
 ## 10. 보안
 
 - 발급받은 키로 주문까지 가능할 수 있으므로 **주문 권한이 있는 키로 간주한다.**
-- 키와 선택한 계좌 식별자는 OS 보안 저장소에 증권사별로 저장한다: Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service. Rust 크레이트는 M3를 시작할 때 `keyring` 계열의 최신 버전과 유지 상태를 확인하고 고른다.
+- 키와 선택한 계좌 식별자는 OS 보안 저장소에 증권사별로 저장한다: Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service. Rust 크레이트는 `keyring` 4.2를 쓴다 (2026-12-25 기준 최신 안정판. 5.0은 알파).
 - Linux에서 Secret Service를 쓸 수 없으면 **파일에 대신 저장하지 않는다.** 실행 중에만 메모리에 두고 다음 실행 때 다시 입력받는다.
 - 토큰은 메모리에만 둔다. 화면에는 계좌번호 끝 4자리만 표시한다.
 - 웹뷰는 키를 입력받아 Rust로 한 번 전달할 뿐, 저장된 키나 토큰을 다시 읽는 명령은 만들지 않는다.
@@ -728,8 +735,9 @@ CI는 Windows, macOS, Ubuntu에서 빌드와 자동 테스트를 돌린다. 투�
 **완료 조건:** `sweep` 시나리오에서 일곱 가지 기분이, `closed-*` 시나리오에서 세 가지 잠이 모두 나오고, 설정 화면에서 바꾼 이미지가 재시작 없이 적용된다.
 
 ### M3. 토스 시세
-- [ ] OS 보안 저장소, `Endpoint` 제한, 창별 권한, 토큰 관리
-- [ ] WebSocket 구독, 재연결, REST 보정, 장 운영 시간, 일봉
+- [x] OS 보안 저장소, `Endpoint` 제한, 창별 권한, 토큰 관리
+- [x] WebSocket 구독, 재연결, REST 보정, 장 운영 시간, 일봉
+- [ ] 사용자 키로 실제 시세와 네트워크 복구 확인
 
 **완료 조건:** 사용자가 자기 키로 실제 종목을 확인한다. 네트워크를 껐다 켜면 자동으로 복구된다.
 

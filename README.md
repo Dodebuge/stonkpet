@@ -4,7 +4,7 @@
 
 ![내장 임시 캐릭터: 일곱 가지 기분, 세 가지 잠, 연결 이상, 집힘](docs/images/demo-character.png)
 
-> **지금은 데모 버전입니다.** 화면에 나오는 가격은 모두 모의 시세이며 실제 시세가 아닙니다. 증권사 연동은 아직 없고, 주문 기능은 만들지 않습니다.
+> 처음 실행하면 **모의 시세**로 움직입니다. 토스증권 키를 연결하면 실제 시세를 쓸 수 있습니다. 토스증권 연동은 가짜 서버로만 시험했고 실제 키로는 아직 확인하지 않았습니다. 주문 기능은 만들지 않습니다.
 
 ## 실행
 
@@ -71,6 +71,17 @@ npm run tauri build -- --no-bundle
 
 환경 변수 `STOCKPET_SCENARIO`로 시작 시나리오를 고를 수도 있습니다.
 
+## 토스증권 시세 연결
+
+1. 토스증권 WTS의 **설정 → Open API**에서 키를 발급받고, 이 PC의 공인 IP를 **허용 IP**에 등록합니다.
+2. StockPet의 **설정 → 증권사**에 Client ID와 Client Secret을 넣고 "연결하고 키 저장"을 누릅니다.
+3. **설정 → 종목**에서 시세 제공자를 "토스증권"으로 바꾸고, 종목 코드와 시작가를 정한 뒤 저장합니다. "현재가로 채우기"로 지금 가격을 넣을 수 있습니다.
+
+- 키는 OS 보안 저장소(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에만 저장합니다. **`.env`나 설정 파일에 적지 마세요.** 앱은 그런 파일에서 키를 읽지 않습니다.
+- "연결 해제"를 누르면 저장된 키를 지웁니다.
+- 토스증권은 키 하나에 유효한 토큰을 하나만 줍니다. 다른 프로그램이 같은 키를 쓰면 서로 연결을 끊으므로 StockPet 전용 키를 권장합니다.
+- 연결이 5초 넘게 끊기면 캐릭터가 "연결 이상" 동작을 하고, 네트워크가 돌아오면 자동으로 다시 연결합니다. 키나 IP 문제는 말풍선으로 알려 줍니다.
+
 ## 내 이미지 쓰기
 
 이미지가 없으면 내장 임시 그림으로 움직입니다. 바꾸려면 **설정 → 이미지**에서 동작마다 PNG 폴더나 GIF 파일을 지정하고 저장합니다. 앱을 다시 시작하지 않아도 적용됩니다.
@@ -94,13 +105,13 @@ npm run tauri build -- --no-bundle
 | macOS | `~/Library/Application Support/dev.stockpet.desktop/settings.json` |
 | Ubuntu | `~/.config/dev.stockpet.desktop/settings.json` |
 
-직접 고쳤다면 앱을 다시 시작하세요. 내용이 잘못되면 파일을 `settings.json.bak`으로 옮기고 기본값으로 시작합니다. 전체 형식은 [설계서 5장](docs/stock-pet-design.md)에 있습니다. 데모에서는 시세 제공자 `mock`과 기준 방식 `manual`만 쓸 수 있습니다.
+직접 고쳤다면 앱을 다시 시작하세요. 내용이 잘못되면 파일을 `settings.json.bak`으로 옮기고 기본값으로 시작합니다. 전체 형식은 [설계서 5장](docs/stock-pet-design.md)에 있습니다. 지금은 시세 제공자 `mock`, `toss`와 기준 방식 `manual`만 쓸 수 있습니다.
 
 ## 개발
 
 ```text
 crates/stockpet-core/       순수 로직: 기분, 꿈, 행동, 이동
-crates/stockpet-providers/  시세 제공자 (지금은 모의 시세만)
+crates/stockpet-providers/  시세 제공자: 모의 시세, 토스증권
 src-tauri/                  창, 메뉴, 설정, 이미지
 src/                        화면: 캐릭터, 말풍선, 설정
 docs/                       설계서, OS별 시험 결과
@@ -115,4 +126,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-앞으로의 계획은 토스증권 시세(M3), 평단가와 KB증권(M4), 여러 캐릭터와 설치 파일(M5)입니다. 자세한 내용은 [설계서 12장](docs/stock-pet-design.md)을 보세요.
+테스트는 실제 증권사 서버를 부르지 않습니다. OS 보안 저장소 시험은 `cargo test -p stockpet vault -- --ignored`로 따로 실행합니다.
+
+앞으로의 계획은 평단가와 KB증권(M4), 여러 캐릭터와 설치 파일(M5)입니다. 자세한 내용은 [설계서 12장](docs/stock-pet-design.md)을 보세요.
