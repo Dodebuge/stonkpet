@@ -20,3 +20,8 @@
 
 - 개발 실행: `npm install` 후 `npm run tauri dev` (RustRover: `.run/`의 "Tauri Dev")
 - 검사: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `npm run build`
+
+## 스킬
+
+- 캐릭터 이미지를 만들거나 프레임을 늘릴 때는 `pet-frames` 스킬(`.claude/skills/pet-frames/SKILL.md`)을 먼저 읽고 따른다. 원본 그림을 변형하는 방식이며, 새 그림은 사용자가 이미지 생성 도구로 준비한다.
+- 사용자 캐릭터 이미지와 원본 압축 파일은 커밋하지 않는다.
