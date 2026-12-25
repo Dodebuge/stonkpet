@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-toss"
+description = "Enables the test_toss command without any pre-configured scope."
+commands.allow = ["test_toss"]
+
+[[permission]]
+identifier = "deny-test-toss"
+description = "Denies the test_toss command without any pre-configured scope."
+commands.deny = ["test_toss"]

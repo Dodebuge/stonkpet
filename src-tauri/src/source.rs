@@ -1,0 +1,72 @@
+//! 설정에 맞는 시세 제공자를 고르고, 제공자 오류를 사용자 안내로 바꾼다.
+
+use crate::settings::{OpenSessions, Settings};
+use std::sync::Arc;
+use stockpet_providers::mock::MockProvider;
+use stockpet_providers::toss::{Sessions, TossClient, TossProvider};
+use stockpet_providers::{
+    DailyCloseProvider, HoldingsProvider, MarketCalendar, ProviderError, QuoteProvider,
+};
+
+/// 시세, 일봉, 장 운영 시간을 모두 주는 제공자.
+pub trait MarketData: QuoteProvider + DailyCloseProvider + MarketCalendar {}
+impl<T: QuoteProvider + DailyCloseProvider + MarketCalendar> MarketData for T {}
+
+#[derive(Clone)]
+pub struct Source {
+    pub label: &'static str,
+    pub is_mock: bool,
+    /// 키가 없으면 `None`.
+    pub data: Option<Arc<dyn MarketData>>,
+    /// 토스 평단가는 M4에서 추가한다.
+    pub holdings: Option<Arc<dyn HoldingsProvider>>,
+}
+
+pub fn select(
+    settings: &Settings,
+    mock: &Arc<MockProvider>,
+    toss: Option<&Arc<TossClient>>,
+) -> Source {
+    let wants_toss = settings
+        .active()
+        .is_some_and(|(pet, _)| pet.quote_provider == "toss");
+    if !wants_toss {
+        return Source {
+            label: "모의 시세",
+            is_mock: true,
+            data: Some(mock.clone()),
+            holdings: Some(mock.clone()),
+        };
+    }
+    let sessions = match settings.ui.open_sessions {
+        OpenSessions::Regular => Sessions::Regular,
+        OpenSessions::All => Sessions::All,
+    };
+    Source {
+        label: "토스증권",
+        is_mock: false,
+        data: toss.map(|client| {
+            Arc::new(TossProvider::new(client.clone(), sessions)) as Arc<dyn MarketData>
+        }),
+        holdings: None,
+    }
+}
+
+/// 사용자가 할 일을 알려 주는 문구. 키나 응답 내용은 담지 않는다.
+pub fn guide(error: &ProviderError) -> String {
+    match error {
+        ProviderError::Network => "토스증권에 연결하지 못했습니다. 네트워크를 확인하세요",
+        ProviderError::Unauthorized => {
+            "토스증권이 키를 거절했습니다. 키가 맞는지, 다른 프로그램이 같은 키를 쓰고 있지 않은지 확인하세요"
+        }
+        ProviderError::Forbidden => {
+            "토스증권이 접속을 막았습니다. 토스증권 설정 > Open API에서 이 PC의 IP를 허용했는지 확인하세요"
+        }
+        ProviderError::RateLimited { .. } => "요청이 너무 많습니다. 잠시 뒤 다시 시도하세요",
+        ProviderError::UnknownSymbol => "종목 코드를 확인하세요",
+        ProviderError::InvalidResponse | ProviderError::NotReady => {
+            "토스증권의 응답을 이해하지 못했습니다. 잠시 뒤 다시 시도하세요"
+        }
+    }
+    .into()
+}

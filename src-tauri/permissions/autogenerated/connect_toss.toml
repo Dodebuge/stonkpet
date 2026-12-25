@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-toss"
+description = "Enables the connect_toss command without any pre-configured scope."
+commands.allow = ["connect_toss"]
+
+[[permission]]
+identifier = "deny-connect-toss"
+description = "Denies the connect_toss command without any pre-configured scope."
+commands.deny = ["connect_toss"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-disconnect-toss"
+description = "Enables the disconnect_toss command without any pre-configured scope."
+commands.allow = ["disconnect_toss"]
+
+[[permission]]
+identifier = "deny-disconnect-toss"
+description = "Denies the disconnect_toss command without any pre-configured scope."
+commands.deny = ["disconnect_toss"]

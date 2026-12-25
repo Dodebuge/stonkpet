@@ -28,7 +28,7 @@ pub struct Settings {
     pub dream: DreamConfig,
     #[serde(default)]
     pub characters: BTreeMap<String, Character>,
-    /// 증권사 설정. M3에서 타입을 정하기 전까지 내용을 그대로 보존한다.
+    /// 증권사 설정. 아직 쓰는 값이 없어 내용을 그대로 보존한다. 키는 여기에 두지 않는다.
     #[serde(default)]
     pub providers: serde_json::Value,
     #[serde(default)]
@@ -194,7 +194,7 @@ pub enum Placement {
 pub struct Ui {
     pub color_scheme: ColorScheme,
     pub hide_prices: bool,
-    /// 모의 시세에서는 쓰지 않는다. M3의 장 운영 시간에서 사용.
+    /// 장중으로 볼 세션. 모의 시세에서는 쓰지 않는다.
     pub open_sessions: OpenSessions,
     /// M5에서 사용.
     pub start_at_login: bool,
@@ -275,9 +275,9 @@ impl Settings {
             if !code_ok {
                 return Err("종목 코드는 영문, 숫자, '.', '-'로 12자 이내여야 합니다".into());
             }
-            if pet.quote_provider != "mock" {
+            if !matches!(pet.quote_provider.as_str(), "mock" | "toss") {
                 return Err(format!(
-                    "아직 지원하지 않는 시세 제공자입니다: {}",
+                    "지원하지 않는 시세 제공자입니다: {}",
                     pet.quote_provider
                 ));
             }
@@ -419,7 +419,7 @@ mod tests {
             |s| s.pets[0].symbol = "../x".into(),
             |s| s.pets[0].basis.start_price = Decimal::ZERO,
             |s| s.pets[0].basis.currency = "USD".into(),
-            |s| s.pets[0].quote_provider = "toss".into(),
+            |s| s.pets[0].quote_provider = "kb".into(),
             |s| s.characters.clear(),
             |s| s.dream.threshold = Decimal::ZERO,
         ];

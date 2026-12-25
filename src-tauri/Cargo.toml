@@ -10,6 +10,8 @@ tauri-build = { version = "2", features = [] }
 chrono = { workspace = true, features = ["clock"] }
 # PNG 검증과 GIF 프레임 합성 (설계서 4.2)
 image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+# 증권사 키를 OS 보안 저장소에만 두기 위해 쓴다 (설계서 10장)
+keyring = "4.2"
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json = "1"

@@ -3,7 +3,10 @@
 //! - [`settings`]: `settings.json` 읽기, 쓰기, 검증
 //! - [`images`]: 캐릭터 이미지 읽기, 대체 순서, 클릭 마스크
 //! - [`state`]: 스레드와 창이 함께 쓰는 상태
+//! - [`source`]: 시세 제공자 선택과 오류 안내
 //! - [`engine`]: 시세 → 기분, 꿈
+//! - [`split`]: 액면분할 의심 알림
+//! - [`vault`]: OS 보안 저장소에 증권사 키 보관
 //! - [`motion_loop`]: 창 이동, 클릭 통과, 말풍선 위치
 //! - [`commands`], [`menu`], [`windows`]: 웹뷰 명령, 메뉴, 창
 //! - [`platform`]: OS마다 다른 코드
@@ -16,7 +19,10 @@ mod menu;
 mod motion_loop;
 mod platform;
 mod settings;
+mod source;
+mod split;
 mod state;
+mod vault;
 mod windows;
 
 use images::Dirs;
@@ -47,6 +53,10 @@ fn main() {
             commands::inspect_images,
             commands::pick_path,
             commands::current_price,
+            commands::toss_connected,
+            commands::connect_toss,
+            commands::test_toss,
+            commands::disconnect_toss,
         ])
         .on_window_event(windows::on_event)
         .setup(setup)
@@ -57,10 +67,11 @@ fn main() {
 /// 상태를 먼저 등록한 다음 창을 만든다. 웹뷰가 곧바로 명령을 부르기 때문이다.
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     platform::setup(app);
-    let state = AppState::load(Dirs {
+    let dirs = Dirs {
         home: app.path().home_dir()?,
         settings: app.path().app_config_dir()?,
-    });
+    };
+    let state = AppState::load(dirs, vault::load(vault::TOSS));
     let display_size = state
         .lock()
         .settings

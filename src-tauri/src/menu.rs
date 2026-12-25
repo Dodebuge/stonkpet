@@ -118,7 +118,11 @@ fn on_click(app: &AppHandle, id: &str) {
                         let mut inner = state.lock();
                         inner.preview = None;
                         inner.reset = true;
-                        let text = format!("모의 시나리오: {}", scenario.name());
+                        let text = if state.source.borrow().is_mock {
+                            format!("모의 시나리오: {}", scenario.name())
+                        } else {
+                            "모의 시나리오는 모의 시세에서만 보입니다".into()
+                        };
                         inner.notify(Bubble::text(text), 3);
                     }
                 }

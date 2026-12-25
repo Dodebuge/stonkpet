@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-toss-connected"
+description = "Enables the toss_connected command without any pre-configured scope."
+commands.allow = ["toss_connected"]
+
+[[permission]]
+identifier = "deny-toss-connected"
+description = "Denies the toss_connected command without any pre-configured scope."
+commands.deny = ["toss_connected"]

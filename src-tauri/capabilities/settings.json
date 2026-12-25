@@ -8,6 +8,10 @@
     "allow-save-settings",
     "allow-inspect-images",
     "allow-pick-path",
-    "allow-current-price"
+    "allow-current-price",
+    "allow-toss-connected",
+    "allow-connect-toss",
+    "allow-test-toss",
+    "allow-disconnect-toss"
   ]
 }

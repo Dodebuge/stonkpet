@@ -17,6 +17,10 @@ fn main() {
             "inspect_images",
             "pick_path",
             "current_price",
+            "toss_connected",
+            "connect_toss",
+            "test_toss",
+            "disconnect_toss",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -9,6 +9,7 @@
 use crate::images::{CharacterSet, Dirs, Resolved};
 use crate::platform;
 use crate::settings::{Placement, Settings};
+use crate::source::{self, Source};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ use stockpet_core::mood::Mood;
 use stockpet_core::motion::{Env, Pet};
 use stockpet_core::quote::Symbol;
 use stockpet_providers::mock::{MockProvider, Scenario};
+use stockpet_providers::toss::{Credentials, TossClient};
 use tokio::sync::watch;
 
 /// 말풍선에 표시할 내용. 모두 서식을 맞춘 문자열이다.
@@ -91,6 +93,8 @@ pub struct Inner {
     pub images: CharacterSet,
     /// 설정 화면에서 확인 중인 이미지.
     pub draft: CharacterSet,
+    /// 토스 연결. 유효한 토큰이 하나뿐이므로 앱 전체가 이것만 쓴다.
+    pub toss: Option<Arc<TossClient>>,
     notice: Option<(Bubble, Instant)>,
     /// 말풍선 창이 준비되면 보여 줄 시작 알림.
     pub startup: Vec<String>,
@@ -99,6 +103,8 @@ pub struct Inner {
 pub struct AppState {
     inner: Mutex<Inner>,
     pub mock: Arc<MockProvider>,
+    /// 지금 쓰는 시세 제공자. `inner`를 잠근 채로만 바꿔 설정과 어긋나지 않게 한다.
+    pub source: watch::Sender<Source>,
     pub symbols: watch::Sender<Vec<Symbol>>,
     pub dirs: Dirs,
     pub settings_path: PathBuf,
@@ -108,7 +114,7 @@ pub struct AppState {
 
 impl AppState {
     /// 설정과 이미지를 읽어 처음 상태를 만든다. 문제가 있으면 시작 알림에 담는다.
-    pub fn load(dirs: Dirs) -> Self {
+    pub fn load(dirs: Dirs, toss: Option<Credentials>) -> Self {
         let settings_path = dirs.settings.join("settings.json");
         let (mut settings, notice) = Settings::load(&settings_path);
         if settings.active().is_none() {
@@ -143,8 +149,13 @@ impl AppState {
         let mut pet = Pet::default();
         pet.set_fixed(wants_fixed(&settings));
         startup.extend(platform::fixed_mode_reason().map(String::from));
+        let mock = Arc::new(MockProvider::new(scenario, symbol.clone(), base));
+        let toss = toss
+            .and_then(|keys| TossClient::new(keys).ok())
+            .map(Arc::new);
         Self {
-            mock: Arc::new(MockProvider::new(scenario, symbol.clone(), base)),
+            source: watch::Sender::new(source::select(&settings, &mock, toss.as_ref())),
+            mock,
             symbols: watch::Sender::new(vec![symbol]),
             dirs,
             settings_path,
@@ -165,6 +176,7 @@ impl AppState {
                 do_not_disturb: false,
                 images,
                 draft: CharacterSet::default(),
+                toss,
                 notice: None,
                 startup,
             }),
@@ -173,6 +185,13 @@ impl AppState {
 
     pub fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 설정과 토스 연결에 맞는 제공자로 바꾸고 시세를 처음부터 다시 받는다.
+    pub fn restart_source(&self, inner: &mut Inner) {
+        let source = source::select(&inner.settings, &self.mock, inner.toss.as_ref());
+        self.source.send_replace(source);
+        inner.reset = true;
     }
 
     pub fn wake_motion(&self) {
