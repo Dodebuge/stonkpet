@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "bubble",
+  "description": "말풍선 창: 문구를 받아 표시만 한다.",
+  "windows": ["bubble"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-bubble-ready"]
+}

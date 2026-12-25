@@ -1,122 +1,113 @@
+//! StockPet 앱의 시작점.
+//!
+//! - [`settings`]: `settings.json` 읽기, 쓰기, 검증
+//! - [`images`]: 캐릭터 이미지 읽기, 대체 순서, 클릭 마스크
+//! - [`state`]: 스레드와 창이 함께 쓰는 상태
+//! - [`engine`]: 시세 → 기분, 꿈
+//! - [`motion_loop`]: 창 이동, 클릭 통과, 말풍선 위치
+//! - [`commands`], [`menu`], [`windows`]: 웹뷰 명령, 메뉴, 창
+//! - [`platform`]: OS마다 다른 코드
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod motion;
+mod commands;
+mod engine;
+mod images;
+mod menu;
+mod motion_loop;
 mod platform;
+mod settings;
+mod state;
+mod windows;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
-
-use motion::{on_character, Bounds, Pet};
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
-
-const FRAME: Duration = Duration::from_micros(16_667);
-
-struct Shared(Mutex<Pet>);
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Pet> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-#[tauri::command]
-fn drag_start(state: State<Shared>) {
-    state.lock().start_drag();
-}
-
-#[tauri::command]
-fn drag_end(state: State<Shared>) {
-    state.lock().release();
-}
-
-#[tauri::command]
-fn pet_ready(window: WebviewWindow) -> Result<(), String> {
-    window.show().map_err(|e| e.to_string())
-}
-
-// ponytail: runs at 60 Hz even when idle; M1 should sleep while not walking/dragging/falling (doc §6).
-fn run_motion_loop(app: AppHandle) {
-    let Some(win) = app.get_webview_window("pet") else {
-        return;
-    };
-    let state = app.state::<Shared>();
-    let mut last = Instant::now();
-    let mut tick: u32 = 0;
-    loop {
-        std::thread::sleep(FRAME);
-        let now = Instant::now();
-        let dt = (now - last).as_secs_f64().min(0.1);
-        last = now;
-
-        let (Ok(cursor), Ok(Some(monitor)), Ok(size)) = (
-            app.cursor_position(),
-            win.current_monitor(),
-            win.outer_size(),
-        ) else {
-            continue;
-        };
-        let area = monitor.work_area();
-        let bounds = Bounds {
-            left: f64::from(area.position.x),
-            right: f64::from(area.position.x) + f64::from(area.size.width) - f64::from(size.width),
-            floor: f64::from(area.position.y) + f64::from(area.size.height)
-                - f64::from(size.height),
-        };
-        let cursor = (cursor.x, cursor.y);
-
-        let mut pet = state.lock();
-        let pos = pet.step(now, dt, cursor, &bounds, monitor.scale_factor());
-        let _ = win.set_position(PhysicalPosition::new(
-            pos.0.round() as i32,
-            pos.1.round() as i32,
-        ));
-
-        // Click-through must be decided here: while ignoring, the webview gets no mouse events.
-        if !pet.is_dragging() {
-            if let Some(on) = on_character(cursor, pos, f64::from(size.width)) {
-                if pet.ignoring == on && win.set_ignore_cursor_events(!on).is_ok() {
-                    pet.ignoring = !on;
-                }
-            }
-        }
-        drop(pet);
-
-        tick = tick.wrapping_add(1);
-        if tick % 6 == 0 {
-            let _ = win.emit("cursor", cursor);
-        }
-    }
-}
+use images::Dirs;
+use state::AppState;
+use tauri::http::{header, Response, StatusCode};
+use tauri::{App, Manager, Runtime, UriSchemeContext};
 
 fn main() {
     platform::before_init();
     tauri::Builder::default()
-        .manage(Shared(Mutex::new(Pet::new())))
-        .invoke_handler(tauri::generate_handler![drag_start, drag_end, pet_ready])
-        .setup(|app| {
-            platform::setup(app);
-            let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&quit])?;
-            let mut tray = TrayIconBuilder::new()
-                .tooltip("StockPet")
-                .menu(&menu)
-                .show_menu_on_left_click(true)
-                .on_menu_event(|app, e| {
-                    if e.id().as_ref() == "quit" {
-                        app.exit(0);
-                    }
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
-            tray.build(app)?;
-
-            let handle = app.handle().clone();
-            std::thread::spawn(move || run_motion_loop(handle));
-            Ok(())
+        // 중복 실행하면 새로 띄우지 않고 기존 앱의 설정 창을 연다. 가장 먼저 등록해야 한다.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            windows::open_settings(app);
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol("petimg", |ctx, request| {
+            serve_image(&ctx, request.uri().path().trim_start_matches('/'))
         })
+        .invoke_handler(tauri::generate_handler![
+            commands::pet_view,
+            commands::pet_ready,
+            commands::drag_start,
+            commands::drag_end,
+            commands::pet_menu,
+            commands::bubble_ready,
+            commands::get_settings,
+            commands::save_settings,
+            commands::inspect_images,
+            commands::pick_path,
+            commands::current_price,
+        ])
+        .on_window_event(windows::on_event)
+        .setup(setup)
         .run(tauri::generate_context!())
         .expect("failed to start StockPet");
+}
+
+/// 상태를 먼저 등록한 다음 창을 만든다. 웹뷰가 곧바로 명령을 부르기 때문이다.
+fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    platform::setup(app);
+    let state = AppState::load(Dirs {
+        home: app.path().home_dir()?,
+        settings: app.path().app_config_dir()?,
+    });
+    let display_size = state
+        .lock()
+        .settings
+        .active()
+        .map(|(_, character)| character.display_size);
+    app.manage(state);
+    menu::build(app)?;
+
+    let handle = app.handle().clone();
+    let pet = windows::create(&handle, "pet")?;
+    let bubble = windows::create(&handle, "bubble")?;
+    if let Some(size) = display_size {
+        windows::resize_pet(&handle, size);
+    }
+
+    tauri::async_runtime::spawn(engine::run(handle.clone()));
+    let motion = std::thread::spawn(move || motion_loop::run(handle, pet, bubble));
+    let _ = app
+        .state::<AppState>()
+        .motion_thread
+        .set(motion.thread().clone());
+    Ok(())
+}
+
+/// 검증한 이미지를 번호로 찾아 돌려준다. 파일 경로는 받지 않는다.
+fn serve_image<R: Runtime>(ctx: &UriSchemeContext<'_, R>, id: &str) -> Response<Vec<u8>> {
+    let png = ctx.app_handle().try_state::<AppState>().and_then(|state| {
+        let inner = state.lock();
+        let found = inner.images.png(id).or_else(|| inner.draft.png(id));
+        found.map(<[u8]>::to_vec)
+    });
+    let mut response = Response::new(Vec::new());
+    match png {
+        Some(png) => {
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("image/png"),
+            );
+            // 번호는 실행할 때마다 다시 시작하므로 디스크 캐시에 남기지 않는다.
+            headers.insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("no-store"),
+            );
+            *response.body_mut() = png;
+        }
+        None => *response.status_mut() = StatusCode::NOT_FOUND,
+    }
+    response
 }

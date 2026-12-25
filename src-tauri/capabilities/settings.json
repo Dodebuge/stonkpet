@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "설정 창: 설정 명령만 허용한다.",
+  "windows": ["settings"],
+  "permissions": [
+    "allow-get-settings",
+    "allow-save-settings",
+    "allow-inspect-images",
+    "allow-pick-path",
+    "allow-current-price"
+  ]
+}

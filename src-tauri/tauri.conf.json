@@ -14,7 +14,9 @@
     "windows": [
       {
         "label": "pet",
+        "create": false,
         "url": "index.html",
+        "title": "StockPet",
         "width": 128,
         "height": 128,
         "decorations": false,
@@ -24,10 +26,34 @@
         "resizable": false,
         "shadow": false,
         "visible": false
+      },
+      {
+        "label": "bubble",
+        "create": false,
+        "url": "bubble.html",
+        "title": "StockPet",
+        "width": 280,
+        "height": 170,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focusable": false,
+        "visible": false
+      },
+      {
+        "label": "settings",
+        "create": false,
+        "url": "settings.html",
+        "title": "StockPet 설정",
+        "width": 760,
+        "height": 720
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' petimg: http://petimg.localhost; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
