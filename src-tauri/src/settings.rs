@@ -1,0 +1,433 @@
+//! `settings.json`의 형식, 검증, 읽기와 쓰기 (설계서 5장).
+//!
+//! 가격과 비율은 정밀도를 지키려고 문자열로 저장한다. 저장은 임시 파일에 쓴 뒤 교체하고,
+//! 읽지 못하는 파일은 `.bak`으로 옮긴 뒤 기본값으로 시작한다. 키, 토큰, 계좌번호,
+//! 조회한 평단가는 이 파일에 저장하지 않는다.
+
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+use stockpet_core::behavior::Behavior;
+use stockpet_core::dream::{Dream, DreamBasis};
+use stockpet_core::mood::{Mood, MoodClassifier};
+use stockpet_core::quote::{Market, Symbol};
+
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub schema_version: u32,
+    /// ponytail: M2는 첫 번째 캐릭터만 실행한다. 여러 캐릭터는 M5에서 추가.
+    pub pets: Vec<PetConfig>,
+    #[serde(default)]
+    pub mood: MoodClassifier,
+    #[serde(default)]
+    pub dream: DreamConfig,
+    #[serde(default)]
+    pub characters: BTreeMap<String, Character>,
+    /// 증권사 설정. M3에서 타입을 정하기 전까지 내용을 그대로 보존한다.
+    #[serde(default)]
+    pub providers: serde_json::Value,
+    #[serde(default)]
+    pub ui: Ui,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetConfig {
+    pub id: String,
+    pub market: Market,
+    pub symbol: String,
+    pub character: String,
+    pub quote_provider: String,
+    pub basis: Basis,
+}
+
+impl PetConfig {
+    pub fn symbol(&self) -> Symbol {
+        Symbol {
+            market: self.market,
+            code: self.symbol.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BasisMode {
+    Manual,
+    Average,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Basis {
+    pub mode: BasisMode,
+    pub start_price: Decimal,
+    pub currency: String,
+    #[serde(default)]
+    pub holdings_provider: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DreamConfig {
+    pub basis: DreamBasis,
+    pub threshold: Decimal,
+}
+
+impl Default for DreamConfig {
+    fn default() -> Self {
+        Self {
+            basis: DreamBasis::Auto,
+            threshold: Decimal::new(5, 1),
+        }
+    }
+}
+
+/// 캐릭터 하나의 이미지 경로 모음. 지정하지 않은 동작은 대체 순서(4.3)를 따른다.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Character {
+    pub base_path: String,
+    pub display_size: u32,
+    #[serde(default)]
+    pub idle: BTreeMap<Mood, ClipConfig>,
+    #[serde(default)]
+    pub walk: BTreeMap<Mood, ClipConfig>,
+    #[serde(default)]
+    pub sleep: BTreeMap<Dream, ClipConfig>,
+    #[serde(default)]
+    pub common: BTreeMap<Common, ClipConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipConfig {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+}
+
+/// 기분과 관계없는 공통 동작.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Common {
+    Drag,
+    Fall,
+    Land,
+    Confused,
+}
+
+impl Common {
+    pub fn from_behavior(behavior: Behavior) -> Option<Self> {
+        match behavior {
+            Behavior::Drag => Some(Common::Drag),
+            Behavior::Fall => Some(Common::Fall),
+            Behavior::Land => Some(Common::Land),
+            Behavior::Confused => Some(Common::Confused),
+            Behavior::Idle | Behavior::Walk | Behavior::Sleep => None,
+        }
+    }
+}
+
+/// 동작 하나를 가리키는 키.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClipKey {
+    Idle(Mood),
+    Walk(Mood),
+    Sleep(Dream),
+    Common(Common),
+}
+
+impl ClipKey {
+    /// 설정 화면이 쓰는 이름. 예: `idle.calm`
+    pub fn name(self) -> String {
+        match self {
+            ClipKey::Idle(m) => format!("idle.{m:?}"),
+            ClipKey::Walk(m) => format!("walk.{m:?}"),
+            ClipKey::Sleep(d) => format!("sleep.{d:?}"),
+            ClipKey::Common(c) => format!("common.{c:?}"),
+        }
+        .to_lowercase()
+    }
+}
+
+impl Character {
+    pub fn clips(&self) -> impl Iterator<Item = (ClipKey, &ClipConfig)> {
+        let idle = self.idle.iter().map(|(k, c)| (ClipKey::Idle(*k), c));
+        let walk = self.walk.iter().map(|(k, c)| (ClipKey::Walk(*k), c));
+        let sleep = self.sleep.iter().map(|(k, c)| (ClipKey::Sleep(*k), c));
+        let common = self.common.iter().map(|(k, c)| (ClipKey::Common(*k), c));
+        idle.chain(walk).chain(sleep).chain(common)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorScheme {
+    /// 상승 빨강, 하락 파랑.
+    Kr,
+    /// 상승 초록, 하락 빨강.
+    Us,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenSessions {
+    Regular,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Placement {
+    /// 화면을 돌아다닌다.
+    Auto,
+    /// 고정 모드.
+    Fixed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Ui {
+    pub color_scheme: ColorScheme,
+    pub hide_prices: bool,
+    /// 모의 시세에서는 쓰지 않는다. M3의 장 운영 시간에서 사용.
+    pub open_sessions: OpenSessions,
+    /// M5에서 사용.
+    pub start_at_login: bool,
+    pub placement: Placement,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            color_scheme: ColorScheme::Kr,
+            hide_prices: false,
+            open_sessions: OpenSessions::Regular,
+            start_at_login: false,
+            placement: Placement::Auto,
+        }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            pets: vec![PetConfig {
+                id: "pet-1".into(),
+                market: Market::Kr,
+                symbol: "005930".into(),
+                character: "my-pet".into(),
+                quote_provider: "mock".into(),
+                basis: Basis {
+                    mode: BasisMode::Manual,
+                    start_price: Decimal::from(70_000),
+                    currency: "KRW".into(),
+                    holdings_provider: None,
+                },
+            }],
+            mood: MoodClassifier::default(),
+            dream: DreamConfig::default(),
+            characters: BTreeMap::from([(
+                "my-pet".into(),
+                Character {
+                    base_path: "~/Pictures/StockPet".into(),
+                    display_size: 128,
+                    idle: BTreeMap::new(),
+                    walk: BTreeMap::new(),
+                    sleep: BTreeMap::new(),
+                    common: BTreeMap::new(),
+                },
+            )]),
+            providers: serde_json::json!({}),
+            ui: Ui::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// 실행할 캐릭터의 설정. [`Settings::validate`]를 통과했으면 항상 있다.
+    pub fn active(&self) -> Option<(&PetConfig, &Character)> {
+        let pet = self.pets.first()?;
+        Some((pet, self.characters.get(&pet.character)?))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != SCHEMA_VERSION {
+            return Err(format!(
+                "지원하지 않는 설정 버전입니다: {}",
+                self.schema_version
+            ));
+        }
+        if self.pets.is_empty() {
+            return Err("등록한 종목이 없습니다".into());
+        }
+        for pet in &self.pets {
+            let code_ok = (1..=12).contains(&pet.symbol.len())
+                && pet
+                    .symbol
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+            if !code_ok {
+                return Err("종목 코드는 영문, 숫자, '.', '-'로 12자 이내여야 합니다".into());
+            }
+            if pet.quote_provider != "mock" {
+                return Err(format!(
+                    "아직 지원하지 않는 시세 제공자입니다: {}",
+                    pet.quote_provider
+                ));
+            }
+            if pet.basis.mode != BasisMode::Manual {
+                return Err("평단가 기준은 아직 지원하지 않습니다 (M4)".into());
+            }
+            if pet.basis.start_price <= Decimal::ZERO {
+                return Err("시작가는 0보다 커야 합니다".into());
+            }
+            if pet.basis.currency != pet.market.currency() {
+                return Err("시작가의 통화가 종목의 거래 통화와 다릅니다".into());
+            }
+            if !self.characters.contains_key(&pet.character) {
+                return Err(format!("캐릭터 설정이 없습니다: {}", pet.character));
+            }
+        }
+        self.mood.validate()?;
+        if self.dream.threshold <= Decimal::ZERO {
+            return Err("꿈 기준값은 0보다 커야 합니다".into());
+        }
+        for character in self.characters.values() {
+            if !(32..=512).contains(&character.display_size) {
+                return Err("표시 크기는 32~512여야 합니다".into());
+            }
+            for (key, clip) in character.clips() {
+                if clip.path.trim().is_empty() {
+                    return Err(format!("{}의 경로가 비어 있습니다", key.name()));
+                }
+                if clip.fps.is_some_and(|fps| !(1..=60).contains(&fps)) {
+                    return Err(format!("{}의 fps는 1~60이어야 합니다", key.name()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 설정을 읽는다. 파일이 없으면 기본값이고, 깨졌으면 `.bak`으로 옮기고 알림 문구를 준다.
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => {
+                let notice = format!("설정 파일을 읽지 못해 기본값으로 시작합니다: {e}");
+                return (Self::default(), Some(notice));
+            }
+        };
+        let parsed = serde_json::from_str::<Self>(&text)
+            .map_err(|e| e.to_string())
+            .and_then(|s| s.validate().map(|()| s));
+        match parsed {
+            Ok(settings) => (settings, None),
+            Err(reason) => {
+                let kept = match std::fs::rename(path, path.with_extension("json.bak")) {
+                    Ok(()) => "기존 파일은 settings.json.bak으로 옮겼습니다".into(),
+                    Err(e) => format!("기존 파일을 옮기지 못했습니다: {e}"),
+                };
+                let notice =
+                    format!("설정 파일에 문제가 있어 기본값으로 시작합니다. {kept} ({reason})");
+                (Self::default(), Some(notice))
+            }
+        }
+    }
+
+    /// 임시 파일에 모두 쓴 다음 교체한다.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = path.with_extension("json.tmp");
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)
+        };
+        write().map_err(|e| format!("설정을 저장하지 못했습니다: {e}"))
+    }
+}
+
+/// 테스트마다 비어 있는 임시 폴더를 만든다.
+#[cfg(test)]
+pub fn test_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("stockpet-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 설계서 5장의 예시 JSON을 그대로 읽고, 다시 써도 내용이 같아야 한다.
+    #[test]
+    fn design_doc_example_round_trips() {
+        let doc = include_str!("../../docs/stock-pet-design.md");
+        let json = doc
+            .split("```json")
+            .nth(1)
+            .and_then(|s| s.split("```").next())
+            .unwrap();
+        let settings: Settings = serde_json::from_str(json).unwrap();
+        settings.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            serde_json::from_str::<serde_json::Value>(json).unwrap()
+        );
+    }
+
+    #[test]
+    fn save_load_and_recover_from_broken_file() {
+        let dir = test_dir("settings");
+        let path = dir.join("settings.json");
+        assert_eq!(Settings::load(&path), (Settings::default(), None));
+
+        let mut settings = Settings::default();
+        settings.pets[0].basis.start_price = Decimal::new(123_456, 1);
+        settings.save(&path).unwrap();
+        settings.save(&path).unwrap(); // 이미 있는 파일도 교체된다
+        assert_eq!(Settings::load(&path), (settings, None));
+
+        std::fs::write(&path, "{ broken").unwrap();
+        let (loaded, notice) = Settings::load(&path);
+        assert_eq!(loaded, Settings::default());
+        assert!(notice.is_some());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.json.bak")).unwrap(),
+            "{ broken"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_values() {
+        let broken: [fn(&mut Settings); 8] = [
+            |s| s.schema_version = 2,
+            |s| s.pets.clear(),
+            |s| s.pets[0].symbol = "../x".into(),
+            |s| s.pets[0].basis.start_price = Decimal::ZERO,
+            |s| s.pets[0].basis.currency = "USD".into(),
+            |s| s.pets[0].quote_provider = "toss".into(),
+            |s| s.characters.clear(),
+            |s| s.dream.threshold = Decimal::ZERO,
+        ];
+        assert!(Settings::default().validate().is_ok());
+        for change in broken {
+            let mut settings = Settings::default();
+            change(&mut settings);
+            assert!(settings.validate().is_err());
+        }
+    }
+}

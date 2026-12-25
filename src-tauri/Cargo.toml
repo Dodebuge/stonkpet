@@ -7,4 +7,22 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+chrono = { workspace = true, features = ["clock"] }
+# PNG 검증과 GIF 프레임 합성 (설계서 4.2)
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json = "1"
+stockpet-core = { path = "../crates/stockpet-core" }
+stockpet-providers = { path = "../crates/stockpet-providers" }
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
+# 설정 화면의 폴더, 파일 선택 창. 웹뷰에는 권한을 주지 않고 Rust에서만 쓴다.
+tauri-plugin-dialog = "2"
+# 중복 실행 방지 (설계서 8장)
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+# 일부만 바뀌는 GIF를 만들어 잔상 여부를 시험한다.
+gif = "0.14"
