@@ -31,8 +31,10 @@ impl Dream {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DreamBasis {
+    /// 종목의 기준을 따른다. 평단가면 평단가 대비, 시작가면 직전 장 등락률이다.
+    #[serde(alias = "lastSession")] // 예전 설정값
     Auto,
-    LastSession,
+    /// 시작가를 쓰는 종목도 평단가와 비교한다.
     Average,
 }
 
@@ -71,11 +73,7 @@ pub fn resolve(
     threshold: Decimal,
 ) -> Option<Decision> {
     let last = closes.first()?.close;
-    let use_average = match basis {
-        DreamBasis::Auto => basis_is_average,
-        DreamBasis::LastSession => false,
-        DreamBasis::Average => true,
-    };
+    let use_average = basis_is_average || basis == DreamBasis::Average;
     let by_average = average
         .filter(|_| use_average)
         .and_then(|avg| change_percent(last, avg))
@@ -171,14 +169,20 @@ mod tests {
             DreamSource::Average
         );
         assert_eq!(
-            source(DreamBasis::LastSession, true, avg),
-            DreamSource::LastSession
-        );
-        assert_eq!(
             source(DreamBasis::Average, true, None),
             DreamSource::LastSession
         );
         assert!(resolve(DreamBasis::Auto, false, &closes(&[110]), avg, HALF).is_none());
+    }
+
+    /// 평단가 기준이면 직전 장에 올랐어도 평단가 대비 손실에 따라 꿈을 고른다.
+    #[test]
+    fn average_basis_follows_average_change() {
+        let c = closes(&[1_010, 1_000]);
+        let dream = |avg: i64| resolve(DreamBasis::Auto, true, &c, Some(avg.into()), HALF).unwrap();
+        assert_eq!(dream(1_443).dream, Dream::Nightmare); // -30%
+        assert_eq!(dream(1_010).dream, Dream::Plain);
+        assert_eq!(dream(900).dream, Dream::Happy);
     }
 
     #[test]

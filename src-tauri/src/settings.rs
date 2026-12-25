@@ -470,6 +470,14 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 예전 설정의 "직전 장"은 종목의 기준을 따르는 값으로 읽는다.
+    #[test]
+    fn old_dream_basis_is_auto() {
+        let json = r#"{"basis":"lastSession","threshold":"0.5"}"#;
+        let dream: DreamConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(dream, DreamConfig::default());
+    }
+
     #[test]
     fn rejects_invalid_values() {
         let broken: [fn(&mut Settings); 12] = [
