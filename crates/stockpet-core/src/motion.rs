@@ -60,6 +60,8 @@ pub struct Frame {
 
 pub struct Pet {
     behavior: Behavior,
+    /// 처음 나타날 가로 위치. 0이면 화면 왼쪽 끝, 1이면 오른쪽 끝.
+    start: f64,
     pos: Option<Point>,
     /// 1.0이면 오른쪽, -1.0이면 왼쪽.
     dir: f64,
@@ -78,6 +80,7 @@ impl Default for Pet {
     fn default() -> Self {
         Self {
             behavior: Behavior::Idle,
+            start: 0.5,
             pos: None,
             dir: 1.0,
             fixed: false,
@@ -93,6 +96,14 @@ impl Default for Pet {
 }
 
 impl Pet {
+    /// 여러 캐릭터가 겹쳐 시작하지 않도록 `index`마다 다른 자리에서 시작한다. 0번은 가운데다.
+    pub fn nth(index: usize) -> Self {
+        Self {
+            start: (0.5 + index as f64 * 0.38).fract(),
+            ..Self::default()
+        }
+    }
+
     pub fn behavior(&self) -> Behavior {
         self.behavior
     }
@@ -146,7 +157,9 @@ impl Pet {
     /// 한 프레임 진행하고 창의 새 위치를 돌려준다. `rand`는 0 이상 1 미만의 난수를 준다.
     pub fn step(&mut self, f: &Frame, rand: &mut dyn FnMut() -> f64) -> Point {
         let b = &f.bounds;
-        let (mut x, mut y) = self.pos.unwrap_or(((b.left + b.right) / 2.0, b.floor));
+        let (mut x, mut y) = self
+            .pos
+            .unwrap_or((b.left + (b.right - b.left) * self.start, b.floor));
         if self.last_mood != f.env.mood {
             self.last_mood = f.env.mood;
             self.wait = None;
