@@ -1,6 +1,6 @@
 //! 토스증권 Open API 제공자 (설계서 9.1).
 //!
-//! - [`client`]: 토큰 관리와 REST 호출. 부를 수 있는 주소는 `Endpoint` 열거형이 전부다.
+//! - [`client`]: 토큰 관리와 REST 호출, 계좌와 평단가. 부를 수 있는 주소는 `Endpoint` 열거형이 전부다.
 //! - [`stream`]: 실시간 체결 WebSocket, 재연결, REST 보정
 //! - [`market`]: 장 운영 시간과 일봉 종가
 //!
@@ -12,14 +12,17 @@ mod stream;
 #[cfg(test)]
 mod test_server;
 
-pub use client::{Credentials, TossClient};
+pub use client::{Account, Credentials, TossClient};
 pub use market::Sessions;
 
-use crate::{DailyCloseProvider, MarketCalendar, ProviderError, ProviderEvent, QuoteProvider};
+use crate::{
+    DailyCloseProvider, HoldingsProvider, MarketCalendar, ProviderError, ProviderEvent,
+    QuoteProvider,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
-use stockpet_core::quote::{DailyClose, Market, Symbol};
+use stockpet_core::quote::{AverageCost, DailyClose, Market, Symbol};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -56,6 +59,13 @@ impl QuoteProvider for TossProvider {
 
     async fn name(&self, symbol: &Symbol) -> Result<Option<String>, ProviderError> {
         self.client.stock_name(symbol).await
+    }
+}
+
+#[async_trait]
+impl HoldingsProvider for TossProvider {
+    async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
+        self.client.average_costs().await
     }
 }
 

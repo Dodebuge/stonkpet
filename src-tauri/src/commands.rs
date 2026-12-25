@@ -1,7 +1,7 @@
 //! 웹뷰가 부를 수 있는 명령. 창별 허용 목록은 `capabilities/`에 있다 (설계서 10장).
 
 use crate::images::CharacterSet;
-use crate::menu::PetMenu;
+use crate::menu::{self, PetMenu};
 use crate::settings::{Character, Settings};
 use crate::source::guide;
 use crate::state::{next_generation, wants_fixed, AppState, Bubble, View};
@@ -153,6 +153,7 @@ pub async fn save_settings(
         }
     }
     windows::resize_pet(&app, display_size);
+    menu::sync(&app);
     state.wake_motion();
     Ok(())
 }
@@ -223,6 +224,7 @@ pub async fn connect_toss(
     let keys = Credentials {
         client_id: client_id.trim().into(),
         client_secret: client_secret.trim().into(),
+        account: None,
     };
     if keys.client_id.is_empty() || keys.client_secret.is_empty() {
         return Err("Client ID와 Client Secret을 모두 입력하세요".into());
@@ -259,4 +261,42 @@ pub async fn disconnect_toss(state: State<'_, AppState>) -> Result<(), String> {
         state.restart_source(&mut inner);
     }
     vault::run(|| vault::delete(vault::TOSS)).await
+}
+
+/// 계좌 선택 목록의 한 줄. 계좌번호는 끝 4자리만 보낸다.
+#[derive(Serialize)]
+pub struct AccountOption {
+    seq: i64,
+    label: String,
+    selected: bool,
+}
+
+#[tauri::command]
+pub async fn toss_accounts(state: State<'_, AppState>) -> Result<Vec<AccountOption>, String> {
+    let client = toss_client(&state)?;
+    let accounts = client.accounts().await.map_err(|e| guide(&e))?;
+    let chosen = client.account();
+    let only = accounts.len() == 1;
+    Ok(accounts
+        .into_iter()
+        .map(|a| AccountOption {
+            seq: a.seq,
+            label: format!("종합매매 ····{}", a.last_digits),
+            selected: only || chosen == Some(a.seq),
+        })
+        .collect())
+}
+
+/// 평단가를 조회할 계좌를 고르고 키와 함께 OS 보안 저장소에 저장한다.
+#[tauri::command]
+pub async fn select_toss_account(seq: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let client = toss_client(&state)?;
+    let accounts = client.accounts().await.map_err(|e| guide(&e))?;
+    if !accounts.iter().any(|a| a.seq == seq) {
+        return Err("계좌를 찾을 수 없습니다. 목록을 다시 불러오세요".into());
+    }
+    client.set_account(seq);
+    state.restart_source(&mut state.lock()); // 이전 계좌의 평단가를 버린다
+    let keys = client.credentials();
+    vault::run(move || vault::save(vault::TOSS, &keys)).await
 }

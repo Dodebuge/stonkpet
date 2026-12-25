@@ -26,5 +26,6 @@ tokio = { version = "1", features = ["macros", "sync", "time"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
+async-trait = "0.1"
 # 일부만 바뀌는 GIF를 만들어 잔상 여부를 시험한다.
 gif = "0.14"

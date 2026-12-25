@@ -69,6 +69,7 @@ pub struct Basis {
     pub start_price: Decimal,
     pub currency: String,
     #[serde(default)]
+    /// 비어 있으면 시세 제공자와 같은 곳을 쓴다.
     pub holdings_provider: Option<String>,
 }
 
@@ -281,8 +282,10 @@ impl Settings {
                     pet.quote_provider
                 ));
             }
-            if pet.basis.mode != BasisMode::Manual {
-                return Err("평단가 기준은 아직 지원하지 않습니다 (M4)".into());
+            // ponytail: 평단가는 시세와 같은 곳에서만 받는다. KB를 추가할 때 따로 고르게 한다.
+            let holdings = pet.basis.holdings_provider.as_ref();
+            if holdings.is_some_and(|name| *name != pet.quote_provider) {
+                return Err("평단가는 시세 제공자와 같은 증권사에서만 조회할 수 있습니다".into());
             }
             if pet.basis.start_price <= Decimal::ZERO {
                 return Err("시작가는 0보다 커야 합니다".into());
@@ -413,7 +416,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_values() {
-        let broken: [fn(&mut Settings); 8] = [
+        let broken: [fn(&mut Settings); 9] = [
+            |s| s.pets[0].basis.holdings_provider = Some("toss".into()),
             |s| s.schema_version = 2,
             |s| s.pets.clear(),
             |s| s.pets[0].symbol = "../x".into(),

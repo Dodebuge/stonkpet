@@ -51,6 +51,7 @@ mod tests {
         let keys = Credentials {
             client_id: "fake-id".into(),
             client_secret: "fake-secret".into(),
+            account: Some(7),
         };
         save(account, &keys).unwrap();
         assert_eq!(load(account).unwrap().client_secret, "fake-secret");

@@ -11,6 +11,7 @@ pub struct RestRequest {
     /// 쿼리를 뺀 주소.
     pub path: String,
     pub auth: String,
+    pub account: String,
 }
 
 pub struct Reply {
@@ -117,6 +118,7 @@ async fn serve(
     let request = RestRequest {
         path: target.split('?').next().unwrap_or_default().into(),
         auth: field(&head, "authorization"),
+        account: field(&head, "x-tossinvest-account"),
     };
     let count = {
         let mut seen = seen.lock().unwrap();
