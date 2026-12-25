@@ -1,9 +1,14 @@
 //! 시세, 보유 종목, 일봉, 장 운영 시간 제공자 (설계서 6장 "주요 타입").
 //!
 //! 앱은 아래 트레이트만 알고 증권사별 차이는 모른다. [`mock`]은 모의 시세, [`toss`]는
-//! 토스증권이다. KB증권은 M4에서 추가한다. 이 크레이트에는 조회 기능만 둔다.
+//! 토스증권, [`kb`]는 KB증권이다. 이 크레이트에는 조회 기능만 둔다.
 
+mod connection;
+pub mod kb;
 pub mod mock;
+#[cfg(test)]
+mod test_server;
+mod token;
 pub mod toss;
 
 use async_trait::async_trait;

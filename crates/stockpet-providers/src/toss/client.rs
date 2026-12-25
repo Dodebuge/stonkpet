@@ -4,28 +4,21 @@
 //! 받는 함수는 두지 않고 HTTP 클라이언트도 밖에 내놓지 않는다. 오류에는 응답 본문을 담지
 //! 않으며, 키와 토큰은 `Debug` 출력에서 가린다.
 
+use crate::token::{Issued, Token, TokenStore};
 use crate::ProviderError;
 use chrono::{DateTime, Utc};
 use reqwest::{header, redirect, Method, StatusCode};
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::fmt;
 use std::sync::PoisonError;
 use std::time::Duration;
 use stockpet_core::quote::{AverageCost, Market, Quote, Symbol};
-use tokio::sync::Mutex;
-use tokio::time::Instant;
 
 const REST_HOST: &str = "https://openapi.tossinvest.com";
 const STREAM_URL: &str = "wss://openapi-ws.tossinvest.com/ws/v1";
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// 만료 직전의 토큰을 쓰지 않도록 두는 여유.
-const EXPIRY_MARGIN: Duration = Duration::from_secs(300);
-/// 이 시간 안에 토큰이 [`MAX_REJECTIONS`]번 거절되면 멈춘다.
-const REJECTION_WINDOW: Duration = Duration::from_secs(300);
-const MAX_REJECTIONS: usize = 3;
 
 /// 발급받은 키. 화면이나 로그에 값이 나오지 않는다.
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,22 +33,6 @@ pub struct Credentials {
 impl fmt::Debug for Credentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Credentials(***)")
-    }
-}
-
-/// 액세스 토큰. 메모리에만 둔다.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Token(String);
-
-impl Token {
-    pub(super) fn bearer(&self) -> String {
-        format!("Bearer {}", self.0)
-    }
-}
-
-impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Token(***)")
     }
 }
 
@@ -105,21 +82,13 @@ impl Endpoint {
     }
 }
 
-#[derive(Default)]
-struct TokenState {
-    current: Option<(Token, Instant)>,
-    /// 최근에 토큰이 거절된 시각들.
-    rejections: VecDeque<Instant>,
-}
-
 pub struct TossClient {
     http: reqwest::Client,
     credentials: Credentials,
     account: std::sync::Mutex<Option<i64>>,
     rest_host: String,
     stream_url: String,
-    /// 발급하는 동안 잠가 두므로, 동시에 만료돼도 한 번만 새로 받는다.
-    token: Mutex<TokenState>,
+    token: TokenStore,
 }
 
 impl fmt::Debug for TossClient {
@@ -217,7 +186,7 @@ impl TossClient {
             credentials,
             rest_host,
             stream_url,
-            token: Mutex::default(),
+            token: TokenStore::default(),
         })
     }
 
@@ -297,38 +266,15 @@ impl TossClient {
             .map(|_| ())
     }
 
-    /// 유효한 토큰을 돌려준다. 없거나 곧 만료되면 새로 받는다.
     pub(super) async fn token(&self) -> Result<Token, ProviderError> {
-        let mut state = self.token.lock().await;
-        if let Some((token, expires)) = &state.current {
-            if Instant::now() < *expires {
-                return Ok(token.clone());
-            }
-        }
-        self.issue(&mut state).await
+        self.token.get(self.issue()).await
     }
 
-    /// 서버가 거절한 토큰을 버린다. 다른 곳에서 이미 새로 받았으면 아무것도 하지 않는다.
-    /// 거절이 짧은 시간에 반복되면 `Unauthorized`로 멈춘다.
     pub(super) async fn reject(&self, bad: &Token) -> Result<(), ProviderError> {
-        let mut state = self.token.lock().await;
-        if state.current.as_ref().is_none_or(|(t, _)| t != bad) {
-            return Ok(());
-        }
-        state.current = None;
-        let now = Instant::now();
-        state.rejections.push_back(now);
-        state
-            .rejections
-            .retain(|t| now.duration_since(*t) < REJECTION_WINDOW);
-        if state.rejections.len() >= MAX_REJECTIONS {
-            state.rejections.clear();
-            return Err(ProviderError::Unauthorized);
-        }
-        Ok(())
+        self.token.reject(bad).await
     }
 
-    async fn issue(&self, state: &mut TokenState) -> Result<Token, ProviderError> {
+    async fn issue(&self) -> Result<Issued, ProviderError> {
         let form = [
             ("grant_type", "client_credentials"),
             ("client_id", self.credentials.client_id.as_str()),
@@ -345,11 +291,10 @@ impl TossClient {
             return Err(ProviderError::Unauthorized);
         }
         let body: TokenResponse = read(response).await?;
-        let lifetime = Duration::from_secs(body.expires_in);
-        let usable = lifetime.saturating_sub(EXPIRY_MARGIN).max(lifetime / 2);
-        let token = Token(body.access_token);
-        state.current = Some((token.clone(), Instant::now() + usable));
-        Ok(token)
+        Ok(Issued {
+            token: Token(body.access_token),
+            lifetime: Duration::from_secs(body.expires_in),
+        })
     }
 
     fn request(&self, endpoint: Endpoint) -> reqwest::RequestBuilder {
@@ -368,7 +313,7 @@ impl TossClient {
             let mut request = self
                 .request(endpoint)
                 .query(query)
-                .header(header::AUTHORIZATION, token.bearer());
+                .header(header::AUTHORIZATION, bearer(&token));
             if let (Endpoint::Holdings, Some(seq)) = (endpoint, self.account()) {
                 request = request.header("X-Tossinvest-Account", seq);
             }
@@ -427,6 +372,10 @@ impl TossClient {
     }
 }
 
+pub(super) fn bearer(token: &Token) -> String {
+    format!("Bearer {}", token.0)
+}
+
 /// 상태 코드를 [`ProviderError`]로 바꾸고 본문을 읽는다. 오류 본문은 읽지 않는다.
 async fn read<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, ProviderError> {
     let status = response.status();
@@ -455,8 +404,8 @@ async fn read<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, Pro
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_server::{Reply, RestServer};
     use super::*;
+    use crate::test_server::{Reply, RestServer};
 
     fn samsung() -> Symbol {
         Symbol {

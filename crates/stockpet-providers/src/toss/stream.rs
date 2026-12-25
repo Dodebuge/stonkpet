@@ -4,14 +4,15 @@
 //! 구독이 확인되면 REST로 현재가를 받고 이후 60초마다 보정한다. 끊기면 간격을 늘려 가며
 //! 다시 연결하고, 키나 권한 문제면 멈추고 사용자에게 맡긴다.
 
-use super::client::{Token, TossClient};
+use super::client::{bearer, TossClient};
+use crate::connection::{backoff, report_state};
+use crate::token::Token;
 use crate::{ConnectionState, ProviderError, ProviderEvent};
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::Duration;
 use stockpet_core::quote::{Market, Quote, Symbol};
 use tokio::sync::{mpsc, watch};
@@ -26,9 +27,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE: Duration = Duration::from_secs(60);
 /// `PING`에 `pong`도 오지 않으면 끊긴 것으로 본다.
 const SILENCE_LIMIT: Duration = Duration::from_secs(75);
-/// 이보다 오래 끊겨 있으면 화면에 연결 이상을 알린다.
-const REPORT_AFTER: Duration = Duration::from_secs(5);
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 /// 연결 하나가 끝난 이유.
 enum End {
@@ -95,24 +93,6 @@ pub(super) async fn run(
     result
 }
 
-/// 연결되면 `Live`, 5초 넘게 끊겨 있으면 `Reconnecting`을 알린다.
-async fn report_state(mut up: watch::Receiver<bool>, events: &mpsc::Sender<ProviderEvent>) {
-    loop {
-        let state = if *up.borrow_and_update() {
-            ConnectionState::Live
-        } else {
-            match timeout(REPORT_AFTER, up.changed()).await {
-                Ok(Ok(())) => continue,
-                Ok(Err(_)) => return,
-                Err(_) => ConnectionState::Reconnecting,
-            }
-        };
-        if events.send(ProviderEvent::State(state)).await.is_err() || up.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
 /// 끊길 때마다 다시 연결한다. 사용자가 조치해야 하는 오류만 `Err`로 돌려준다.
 async fn reconnect(
     client: &TossClient,
@@ -145,13 +125,6 @@ async fn reconnect(
     }
 }
 
-/// 1, 2, 4초… 최대 60초에 최대 25%의 무작위 지연을 더한다.
-fn backoff(failures: u32) -> Duration {
-    let base = Duration::from_secs(1 << failures.min(6)).min(MAX_BACKOFF);
-    let random = RandomState::new().build_hasher().finish() % 256;
-    base + base * random as u32 / 1024
-}
-
 /// 연결 하나를 끝까지 처리한다.
 async fn session(
     client: &TossClient,
@@ -176,8 +149,7 @@ async fn session_inner(
         .stream_url()
         .into_client_request()
         .map_err(|_| End::Failed(ProviderError::InvalidResponse))?;
-    let bearer = token
-        .bearer()
+    let bearer = bearer(&token)
         .parse()
         .map_err(|_| End::Failed(ProviderError::InvalidResponse))?;
     request.headers_mut().insert(AUTHORIZATION, bearer);
@@ -333,8 +305,8 @@ async fn emit(events: &mpsc::Sender<ProviderEvent>, event: ProviderEvent) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_server::{Reply, RestServer, StreamServer};
     use super::*;
+    use crate::test_server::{Reply, RestServer, StreamServer};
 
     fn symbol(market: Market, code: &str) -> Symbol {
         Symbol {
@@ -365,16 +337,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn backoff_grows_to_limit() {
-        for (failures, secs) in [(0, 1), (1, 2), (2, 4), (6, 60), (99, 60)] {
-            let wait = backoff(failures);
-            assert!(wait >= Duration::from_secs(secs));
-            assert!(wait <= Duration::from_secs(secs) * 5 / 4);
-        }
-    }
-
-    /// 거절된 종목 알림, REST 보정, 체결, 토큰 취소 뒤 재발급과 재연결까지 확인한다.
     #[tokio::test]
     async fn streams_and_recovers_from_revoked_token() {
         let rest = rest().await;
@@ -447,31 +409,5 @@ mod tests {
             Some(ProviderEvent::State(ConnectionState::ActionRequired))
         ));
         assert_eq!(rest.paths().len(), 1, "403은 다시 시도하지 않는다");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn long_outage_is_reported_once() {
-        let (up_tx, up_rx) = watch::channel(false);
-        let (tx, mut events) = mpsc::channel(8);
-        let check = async {
-            let mut states = Vec::new();
-            sleep(Duration::from_secs(3)).await;
-            up_tx.send_replace(true);
-            sleep(Duration::from_secs(1)).await;
-            up_tx.send_replace(false);
-            sleep(Duration::from_secs(30)).await;
-            up_tx.send_replace(true);
-            sleep(Duration::from_secs(1)).await;
-            while let Ok(ProviderEvent::State(s)) = events.try_recv() {
-                states.push(s);
-            }
-            states
-        };
-        let states = tokio::select! {
-            () = report_state(up_rx, &tx) => unreachable!(),
-            states = check => states,
-        };
-        use ConnectionState::{Live, Reconnecting};
-        assert_eq!(states, [Live, Reconnecting, Live]);
     }
 }
