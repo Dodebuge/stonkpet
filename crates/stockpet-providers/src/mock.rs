@@ -1,6 +1,6 @@
 //! 키 없이 전체 동작을 보여 주는 모의 제공자 (설계서 11장).
 //!
-//! 기준 가격을 중심으로 [`Scenario`]에 따라 움직이는 시세를 0.5초마다 만든다.
+//! 종목마다 기준 가격을 중심으로 [`Scenario`]에 따라 움직이는 시세를 0.5초마다 만든다.
 //! 평단가, 일봉 종가, 장 운영 여부도 같은 시나리오에서 나온다.
 
 use crate::{
@@ -81,48 +81,62 @@ impl Scenario {
 
 struct Inner {
     scenario: Scenario,
-    symbol: Symbol,
-    base: Decimal,
+    /// 종목과 기준 가격. 같은 종목은 한 번만 들어 있다.
+    bases: Vec<(Symbol, Decimal)>,
 }
 
 pub struct MockProvider(Mutex<Inner>);
 
 impl MockProvider {
-    pub fn new(scenario: Scenario, symbol: Symbol, base: Decimal) -> Self {
-        Self(Mutex::new(Inner {
+    pub fn new(scenario: Scenario, symbols: &[(Symbol, Decimal)]) -> Self {
+        let mock = Self(Mutex::new(Inner {
             scenario,
-            symbol,
-            base,
-        }))
+            bases: Vec::new(),
+        }));
+        mock.set_symbols(symbols);
+        mock
     }
 
     pub fn set_scenario(&self, scenario: Scenario) {
         self.lock().scenario = scenario;
     }
 
-    /// 종목이 바뀌면 새 기준 가격을 받는다. 시작가만 바뀌면 시세는 그대로 이어지므로
+    /// 새로 추가된 종목만 기준 가격을 받는다. 시작가만 바뀌면 시세는 그대로 이어지므로
     /// 실제 시세처럼 등락률이 달라진다.
-    pub fn set_symbol(&self, symbol: Symbol, base: Decimal) {
+    pub fn set_symbols(&self, symbols: &[(Symbol, Decimal)]) {
         let mut inner = self.lock();
-        if inner.symbol != symbol {
-            inner.symbol = symbol;
-            inner.base = base;
+        let mut next: Vec<(Symbol, Decimal)> = Vec::new();
+        for (symbol, base) in symbols {
+            if next.iter().all(|(s, _)| s != symbol) {
+                let base = inner.base(symbol).unwrap_or(*base);
+                next.push((symbol.clone(), base));
+            }
         }
+        inner.bases = next;
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn quote(&self, tick: u32) -> Option<Quote> {
+    /// 모든 종목의 `tick`번째 시세. 끊긴 동안은 `None`.
+    fn quotes(&self, tick: u32) -> Option<Vec<Quote>> {
         let inner = self.lock();
         let change = inner.scenario.change(tick)?;
-        Some(Quote {
-            symbol: inner.symbol.clone(),
-            price: apply(inner.base, change, inner.symbol.market),
-            currency: inner.symbol.market.currency().into(),
+        let quote = |(symbol, base): &(Symbol, Decimal)| Quote {
+            symbol: symbol.clone(),
+            price: apply(*base, change, symbol.market),
+            currency: symbol.market.currency().into(),
             at: Utc::now(),
-        })
+        };
+        Some(inner.bases.iter().map(quote).collect())
+    }
+}
+
+impl Inner {
+    fn base(&self, symbol: &Symbol) -> Option<Decimal> {
+        let found = self.bases.iter().find(|(s, _)| s == symbol);
+        found.map(|(_, base)| *base)
     }
 }
 
@@ -154,9 +168,9 @@ impl QuoteProvider for MockProvider {
                 () = cancel.cancelled() => return Ok(()),
                 _ = interval.tick() => {}
             }
-            let quote = self.quote(tick);
+            let quotes = self.quotes(tick);
             tick = tick.wrapping_add(1);
-            let next = match quote {
+            let next = match quotes {
                 Some(_) => ConnectionState::Live,
                 None => ConnectionState::Reconnecting,
             };
@@ -165,9 +179,9 @@ impl QuoteProvider for MockProvider {
                 state = next;
                 out.push(ProviderEvent::State(next));
             }
-            if let Some(q) = quote.filter(|q| symbols.borrow().contains(&q.symbol)) {
-                out.push(ProviderEvent::Quote(q));
-            }
+            let mut quotes = quotes.unwrap_or_default();
+            quotes.retain(|q| symbols.borrow().contains(&q.symbol));
+            out.extend(quotes.into_iter().map(ProviderEvent::Quote));
             for event in out {
                 if events.send(event).await.is_err() {
                     return Ok(()); // 받는 쪽이 사라짐
@@ -181,12 +195,12 @@ impl QuoteProvider for MockProvider {
 impl HoldingsProvider for MockProvider {
     /// 기준 가격을 평단가로 돌려준다.
     async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
-        let inner = self.lock();
-        Ok(vec![AverageCost {
-            symbol: inner.symbol.clone(),
-            average_price: inner.base,
-            currency: inner.symbol.market.currency().into(),
-        }])
+        let cost = |(symbol, base): &(Symbol, Decimal)| AverageCost {
+            symbol: symbol.clone(),
+            average_price: *base,
+            currency: symbol.market.currency().into(),
+        };
+        Ok(self.lock().bases.iter().map(cost).collect())
     }
 }
 
@@ -198,13 +212,11 @@ impl DailyCloseProvider for MockProvider {
         count: usize,
     ) -> Result<Vec<DailyClose>, ProviderError> {
         let inner = self.lock();
-        if *symbol != inner.symbol {
-            return Err(ProviderError::InvalidResponse);
-        }
+        let base = inner.base(symbol).ok_or(ProviderError::InvalidResponse)?;
         let change = inner.scenario.closed_change().unwrap_or_default();
-        let last = apply(inner.base, change, inner.symbol.market);
+        let last = apply(base, change, symbol.market);
         let today = Utc::now().date_naive();
-        Ok([last, inner.base]
+        Ok([last, base]
             .into_iter()
             .zip(0..)
             .map(|(close, days)| DailyClose {
@@ -266,7 +278,7 @@ mod tests {
             (Scenario::ClosedPlain, Dream::Plain),
             (Scenario::ClosedNightmare, Dream::Nightmare),
         ] {
-            let mock = MockProvider::new(scenario, symbol(), Decimal::from(70_000));
+            let mock = MockProvider::new(scenario, &[(symbol(), Decimal::from(70_000))]);
             assert!(!mock.is_open(Market::Kr, Utc::now()).await.unwrap());
             let closes = mock.recent_closes(&symbol(), 2).await.unwrap();
             let average = mock.average_costs().await.unwrap()[0].average_price;
@@ -277,9 +289,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_symbol_keeps_its_own_base() {
+        let apple = Symbol {
+            market: Market::Us,
+            code: "AAPL".into(),
+        };
+        let bases = [
+            (symbol(), Decimal::from(70_000)),
+            (apple.clone(), Decimal::from(200)),
+            (symbol(), Decimal::ONE), // 같은 종목은 처음 값만 쓴다
+        ];
+        let mock = MockProvider::new(Scenario::Flicker, &bases);
+        mock.set_symbols(&[(apple, Decimal::from(150)), (symbol(), Decimal::ONE)]);
+        let prices: Vec<Decimal> = mock.quotes(0).unwrap().iter().map(|q| q.price).collect();
+        assert_eq!(prices, [Decimal::new(21_020, 2), Decimal::from(73_570)]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn run_reports_state_then_quotes_until_cancelled() {
-        let mock = MockProvider::new(Scenario::Disconnect, symbol(), Decimal::from(70_000));
+        let mock = MockProvider::new(Scenario::Disconnect, &[(symbol(), Decimal::from(70_000))]);
         let (_symbols, rx_symbols) = watch::channel(vec![symbol()]);
         let (tx, mut rx) = mpsc::channel(8);
         let cancel = CancellationToken::new();
