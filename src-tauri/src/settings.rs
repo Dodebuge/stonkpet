@@ -15,12 +15,14 @@ use stockpet_core::mood::{Mood, MoodClassifier};
 use stockpet_core::quote::{Market, Symbol};
 
 const SCHEMA_VERSION: u32 = 1;
+/// 캐릭터마다 웹뷰가 하나씩 늘어난다. 메모리를 재서 정한 값이다 (`docs/platform-results.md`).
+pub const MAX_PETS: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub schema_version: u32,
-    /// ponytail: M2는 첫 번째 캐릭터만 실행한다. 여러 캐릭터는 M5에서 추가.
+    /// 화면에 나오는 캐릭터. 하나가 종목 하나를 맡는다.
     pub pets: Vec<PetConfig>,
     #[serde(default)]
     pub mood: MoodClassifier,
@@ -197,7 +199,7 @@ pub struct Ui {
     pub hide_prices: bool,
     /// 장중으로 볼 세션. 모의 시세에서는 쓰지 않는다.
     pub open_sessions: OpenSessions,
-    /// M5에서 사용.
+    /// 로그인할 때 자동으로 실행. OS에 등록된 상태가 우선한다.
     pub start_at_login: bool,
     pub placement: Placement,
 }
@@ -251,10 +253,10 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// 실행할 캐릭터의 설정. [`Settings::validate`]를 통과했으면 항상 있다.
-    pub fn active(&self) -> Option<(&PetConfig, &Character)> {
-        let pet = self.pets.first()?;
-        Some((pet, self.characters.get(&pet.character)?))
+    /// 모의 시세로 움직일 종목과 기준 가격.
+    pub fn mock_symbols(&self) -> Vec<(Symbol, Decimal)> {
+        let mock = self.pets.iter().filter(|p| p.quote_provider == "mock");
+        mock.map(|p| (p.symbol(), p.basis.start_price)).collect()
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -267,7 +269,19 @@ impl Settings {
         if self.pets.is_empty() {
             return Err("등록한 종목이 없습니다".into());
         }
-        for pet in &self.pets {
+        if self.pets.len() > MAX_PETS {
+            return Err(format!("캐릭터는 {MAX_PETS}개까지 등록할 수 있습니다"));
+        }
+        for (i, pet) in self.pets.iter().enumerate() {
+            // 창 이름과 메뉴 번호에 쓰므로 글자를 제한한다.
+            let id_ok = (1..=32).contains(&pet.id.len())
+                && pet
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            if !id_ok || self.pets[..i].iter().any(|p| p.id == pet.id) {
+                return Err(format!("캐릭터 id가 잘못됐거나 겹칩니다: {}", pet.id));
+            }
             let code_ok = (1..=12).contains(&pet.symbol.len())
                 && pet
                     .symbol
@@ -288,7 +302,7 @@ impl Settings {
                 return Err("평단가는 시세 제공자와 같은 증권사에서만 조회할 수 있습니다".into());
             }
             if pet.basis.start_price <= Decimal::ZERO {
-                return Err("시작가는 0보다 커야 합니다".into());
+                return Err(format!("{}: 시작가는 0보다 커야 합니다", pet.symbol));
             }
             if pet.basis.currency != pet.market.currency() {
                 return Err("시작가의 통화가 종목의 거래 통화와 다릅니다".into());
@@ -416,9 +430,19 @@ mod tests {
 
     #[test]
     fn rejects_invalid_values() {
-        let broken: [fn(&mut Settings); 9] = [
+        let broken: [fn(&mut Settings); 12] = [
             |s| s.pets[0].basis.holdings_provider = Some("toss".into()),
             |s| s.schema_version = 2,
+            |s| s.pets.push(s.pets[0].clone()), // 같은 id
+            |s| s.pets[0].id = "a@b".into(),
+            |s| {
+                let ids = 0..=MAX_PETS;
+                let pet = |i| PetConfig {
+                    id: format!("pet-{i}"),
+                    ..s.pets[0].clone()
+                };
+                s.pets = ids.map(pet).collect();
+            },
             |s| s.pets.clear(),
             |s| s.pets[0].symbol = "../x".into(),
             |s| s.pets[0].basis.start_price = Decimal::ZERO,

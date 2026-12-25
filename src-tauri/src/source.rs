@@ -1,6 +1,6 @@
 //! 설정에 맞는 시세 제공자를 고르고, 제공자 오류를 사용자 안내로 바꾼다.
 
-use crate::settings::{OpenSessions, Settings};
+use crate::settings::OpenSessions;
 use std::sync::Arc;
 use stockpet_providers::mock::MockProvider;
 use stockpet_providers::toss::{Sessions, TossClient, TossProvider};
@@ -22,14 +22,12 @@ pub struct Source {
 }
 
 pub fn select(
-    settings: &Settings,
+    provider: &str,
+    open_sessions: OpenSessions,
     mock: &Arc<MockProvider>,
     toss: Option<&Arc<TossClient>>,
 ) -> Source {
-    let wants_toss = settings
-        .active()
-        .is_some_and(|(pet, _)| pet.quote_provider == "toss");
-    if !wants_toss {
+    if provider != "toss" {
         return Source {
             label: "모의 시세",
             is_mock: true,
@@ -37,7 +35,7 @@ pub fn select(
             holdings: Some(mock.clone()),
         };
     }
-    let sessions = match settings.ui.open_sessions {
+    let sessions = match open_sessions {
         OpenSessions::Regular => Sessions::Regular,
         OpenSessions::All => Sessions::All,
     };

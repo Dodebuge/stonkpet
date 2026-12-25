@@ -31,6 +31,7 @@ use images::Dirs;
 use state::AppState;
 use tauri::http::{header, Response, StatusCode};
 use tauri::{App, Manager, Runtime, UriSchemeContext};
+use tauri_plugin_autostart::MacosLauncher;
 
 fn main() {
     platform::before_init();
@@ -40,6 +41,10 @@ fn main() {
             windows::open_settings(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .register_uri_scheme_protocol("petimg", |ctx, request| {
             serve_image(&ctx, request.uri().path().trim_start_matches('/'))
         })
@@ -75,24 +80,15 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         home: app.path().home_dir()?,
         settings: app.path().app_config_dir()?,
     };
-    let state = AppState::load(dirs, vault::load(vault::TOSS));
-    let display_size = state
-        .lock()
-        .settings
-        .active()
-        .map(|(_, character)| character.display_size);
-    app.manage(state);
+    app.manage(AppState::load(dirs, vault::load(vault::TOSS)));
     menu::build(app)?;
 
     let handle = app.handle().clone();
-    let pet = windows::create(&handle, "pet")?;
+    windows::sync_pets(&handle)?;
     let bubble = windows::create(&handle, "bubble")?;
-    if let Some(size) = display_size {
-        windows::resize_pet(&handle, size);
-    }
 
     tauri::async_runtime::spawn(engine::run(handle.clone()));
-    let motion = std::thread::spawn(move || motion_loop::run(handle, pet, bubble));
+    let motion = std::thread::spawn(move || motion_loop::run(handle, bubble));
     let _ = app
         .state::<AppState>()
         .motion_thread
@@ -104,7 +100,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 fn serve_image<R: Runtime>(ctx: &UriSchemeContext<'_, R>, id: &str) -> Response<Vec<u8>> {
     let png = ctx.app_handle().try_state::<AppState>().and_then(|state| {
         let inner = state.lock();
-        let found = inner.images.png(id).or_else(|| inner.draft.png(id));
+        let mut pets = inner.pets.iter();
+        let found = pets.find_map(|p| p.images.png(id));
+        let found = found.or_else(|| inner.draft.png(id));
         found.map(<[u8]>::to_vec)
     });
     let mut response = Response::new(Vec::new());

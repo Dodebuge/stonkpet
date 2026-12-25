@@ -57,7 +57,12 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": ["nsis", "dmg", "deb", "appimage"],
+    "category": "Utility",
+    "shortDescription": "종목 등락률에 따라 기분이 바뀌는 바탕화면 캐릭터",
+    "windows": { "nsis": { "languages": ["Korean", "English"] } },
+    "macOS": { "signingIdentity": "-" },
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico", "icons/icon.icns"]
   }
 }

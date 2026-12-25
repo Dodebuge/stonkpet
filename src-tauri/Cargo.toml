@@ -18,12 +18,22 @@ serde_json = "1"
 stockpet-core = { path = "../crates/stockpet-core" }
 stockpet-providers = { path = "../crates/stockpet-providers" }
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
+# 로그인할 때 자동 실행 등록 (설계서 12장 M5)
+tauri-plugin-autostart = "2"
 # 설정 화면의 폴더, 파일 선택 창. 웹뷰에는 권한을 주지 않고 Rust에서만 쓴다.
 tauri-plugin-dialog = "2"
 # 중복 실행 방지 (설계서 8장)
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 tokio-util = "0.7"
+
+# 전체 화면 앱을 찾고, 포커스를 뺏지 않고 창을 다시 보이게 한다. tauri가 이미 쓰는 버전이다.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 async-trait = "0.1"

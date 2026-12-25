@@ -6,7 +6,19 @@
 
 > 처음 실행하면 **모의 시세**로 움직입니다. 토스증권 키를 연결하면 실제 시세를 쓸 수 있습니다. 토스증권 연동은 가짜 서버로만 시험했고 실제 키로는 아직 확인하지 않았습니다. 주문 기능은 만들지 않습니다.
 
-## 실행
+## 설치
+
+GitHub의 **Actions → Installers**에서 최근 실행을 열고 Artifacts에서 받습니다(GitHub 로그인 필요).
+
+| OS | 파일 |
+|---|---|
+| Windows | `StockPet_..._x64-setup.exe`. 관리자 권한 없이 현재 사용자에게 설치 |
+| macOS (Apple 실리콘) | `.dmg` |
+| Ubuntu 22.04 이상 | `.deb` 또는 `.AppImage` |
+
+코드 서명을 하지 않아 Windows SmartScreen이나 macOS Gatekeeper가 경고할 수 있습니다. 직접 만들려면 `npm run tauri build`를 실행하세요. 결과는 `target/release/bundle/`에 생깁니다.
+
+## 개발 실행
 
 [Rust](https://rustup.rs)(stable)와 [Node.js](https://nodejs.org) LTS가 필요합니다. OS별로 더 필요한 것은 [설계서 13장](docs/stock-pet-design.md)에 있습니다.
 
@@ -15,7 +27,7 @@ npm install
 npm run tauri dev
 ```
 
-실행 파일만 만들려면 아래 명령을 씁니다. 결과는 `target/release/`에 생깁니다. 설치 파일은 아직 제공하지 않습니다.
+설치 파일 없이 실행 파일만 만들려면 아래 명령을 씁니다. 결과는 `target/release/`에 생깁니다.
 
 ```bash
 npm run tauri build -- --no-bundle
@@ -24,7 +36,7 @@ npm run tauri build -- --no-bundle
 | OS | 상태 |
 |---|---|
 | Windows 11 | 주요 동작 확인 ([시험 결과](docs/platform-results.md)) |
-| macOS, Ubuntu | 실행해 보지 않음 |
+| macOS, Ubuntu | 설치 파일은 CI에서 만들지만 실행해 보지 않음 |
 
 ## 조작
 
@@ -34,7 +46,7 @@ npm run tauri build -- --no-bundle
 | 왼쪽 드래그 | 집어서 옮기기. 놓으면 던진 속도로 떨어짐 |
 | 오른쪽 클릭 | 메뉴 열기 |
 
-캐릭터의 투명한 부분은 클릭이 뒤쪽 창으로 통과합니다. 메뉴는 트레이 아이콘에서도 열 수 있습니다.
+캐릭터의 투명한 부분은 클릭이 뒤쪽 창으로 통과합니다. 메뉴는 트레이 아이콘에서도 열 수 있습니다. 캐릭터가 여럿이면 트레이 메뉴에서 캐릭터를 먼저 고릅니다.
 
 | 메뉴 | 기능 |
 |---|---|
@@ -45,6 +57,15 @@ npm run tauri build -- --no-bundle
 | 방해 금지 | 캐릭터가 모든 클릭을 통과시킴. 해제는 **트레이 메뉴**에서 |
 | 설정... | 설정 창 열기 |
 | 종료 | 앱 끝내기 |
+
+### 여러 캐릭터
+
+**설정 → 종목**에서 "추가"를 누르면 다른 종목을 맡는 캐릭터가 생깁니다. **2마리까지** 등록할 수 있습니다. 캐릭터마다 종목, 시작가, 기준, 이미지 세트를 따로 정하며, 이미지 세트는 함께 쓸 수도 있습니다.
+
+### 전체 화면과 자동 실행
+
+- Windows에서는 영상이나 게임이 전체 화면이면 그 모니터의 캐릭터가 숨고, 끝나면 다시 나타납니다. macOS와 Ubuntu에는 이 기능이 없습니다.
+- **설정 → 일반**의 "로그인할 때 자동 실행"을 켜면 컴퓨터를 켤 때 함께 시작합니다. 설치한 앱에서 켜세요.
 
 ## 기분과 꿈
 
@@ -127,6 +148,7 @@ crates/stockpet-providers/  시세 제공자: 모의 시세, 토스증권
 src-tauri/                  창, 메뉴, 설정, 이미지
 src/                        화면: 캐릭터, 말풍선, 설정
 docs/                       설계서, OS별 시험 결과
+scripts/soak.ps1            장시간 실행 중 메모리 기록 (Windows)
 ```
 
 커밋하기 전에 아래 검사가 모두 통과해야 합니다. `npm run build`를 먼저 실행하세요.
@@ -140,4 +162,4 @@ cargo test --workspace
 
 테스트는 실제 증권사 서버를 부르지 않습니다. OS 보안 저장소 시험은 `cargo test -p stockpet vault -- --ignored`로 따로 실행합니다.
 
-앞으로의 계획은 KB증권(API 문서가 준비되면)과 여러 캐릭터와 설치 파일(M5)입니다. 자세한 내용은 [설계서 12장](docs/stock-pet-design.md)을 보세요.
+남은 일은 실제 토스 키 확인, 24시간 실행 시험, KB증권(API 문서가 준비되면)입니다. 자세한 내용은 [설계서 12장](docs/stock-pet-design.md)을 보세요.
