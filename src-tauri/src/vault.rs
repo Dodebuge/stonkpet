@@ -5,17 +5,19 @@
 //! 출력하지 않는다. Linux에서는 응답을 기다리므로 비동기 코드에서는 [`run`]으로 부른다.
 
 use keyring::{Entry, Error};
-use stockpet_providers::toss::Credentials;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 const SERVICE: &str = "dev.stockpet.desktop";
 pub const TOSS: &str = "toss";
+pub const KB: &str = "kb";
 
-pub fn load(account: &str) -> Option<Credentials> {
+pub fn load<T: DeserializeOwned>(account: &str) -> Option<T> {
     let json = Entry::new(SERVICE, account).ok()?.get_password().ok()?;
     serde_json::from_str(&json).ok()
 }
 
-pub fn save(account: &str, keys: &Credentials) -> Result<(), String> {
+pub fn save(account: &str, keys: &impl Serialize) -> Result<(), String> {
     let failed = || "키를 OS 보안 저장소에 저장하지 못했습니다".to_string();
     let json = serde_json::to_string(keys).map_err(|_| failed())?;
     let entry = Entry::new(SERVICE, account).map_err(|_| failed())?;
@@ -42,6 +44,7 @@ pub async fn run(job: impl FnOnce() -> Result<(), String> + Send + 'static) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stockpet_providers::toss::Credentials;
 
     /// 실제 OS 저장소를 쓰므로 직접 실행한다: `cargo test -p stockpet vault -- --ignored`
     #[test]
@@ -54,9 +57,12 @@ mod tests {
             account: Some(7),
         };
         save(account, &keys).unwrap();
-        assert_eq!(load(account).unwrap().client_secret, "fake-secret");
+        assert_eq!(
+            load::<Credentials>(account).unwrap().client_secret,
+            "fake-secret"
+        );
         delete(account).unwrap();
-        assert!(load(account).is_none());
+        assert!(load::<Credentials>(account).is_none());
         delete(account).unwrap();
     }
 }

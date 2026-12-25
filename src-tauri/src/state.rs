@@ -9,6 +9,7 @@
 use crate::images::{CharacterSet, Dirs, Resolved};
 use crate::platform;
 use crate::settings::{Placement, Settings};
+use crate::source::Brokers;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -22,7 +23,6 @@ use stockpet_core::mood::Mood;
 use stockpet_core::motion::{Env, Pet};
 use stockpet_core::quote::Symbol;
 use stockpet_providers::mock::{MockProvider, Scenario};
-use stockpet_providers::toss::{Credentials, TossClient};
 use tokio::sync::watch;
 
 /// 말풍선에 표시할 내용. 모두 서식을 맞춘 문자열이다.
@@ -125,10 +125,9 @@ pub struct Inner {
     pub do_not_disturb: bool,
     /// 설정 화면에서 확인 중인 이미지.
     pub draft: CharacterSet,
-    /// 토스 연결. 유효한 토큰이 하나뿐이므로 앱 전체가 이것만 쓴다.
-    pub toss: Option<Arc<TossClient>>,
-    /// 토스 연결이나 설정이 바뀌어 시세를 처음부터 다시 받아야 함.
-    pub restart_toss: bool,
+    pub brokers: Brokers,
+    /// 증권사 연결이나 설정이 바뀌어 시세를 처음부터 다시 받아야 함.
+    pub restart_brokers: bool,
     /// 말풍선 창이 준비되면 보여 줄 시작 알림.
     pub startup: Vec<String>,
 }
@@ -146,7 +145,7 @@ pub struct AppState {
 
 impl AppState {
     /// 설정과 이미지를 읽어 처음 상태를 만든다. 문제가 있으면 시작 알림에 담는다.
-    pub fn load(dirs: Dirs, toss: Option<Credentials>) -> Self {
+    pub fn load(dirs: Dirs, brokers: Brokers) -> Self {
         let settings_path = dirs.settings.join("settings.json");
         let (settings, notice) = Settings::load(&settings_path);
         let mut startup: Vec<String> = notice.into_iter().collect();
@@ -166,16 +165,13 @@ impl AppState {
 
         startup.extend(platform::fixed_mode_reason().map(String::from));
         let mock = Arc::new(MockProvider::new(scenario, &settings.mock_symbols()));
-        let toss = toss
-            .and_then(|keys| TossClient::new(keys).ok())
-            .map(Arc::new);
         let mut inner = Inner {
             settings: settings.clone(),
             pets: Vec::new(),
             do_not_disturb: false,
             draft: CharacterSet::default(),
-            toss,
-            restart_toss: false,
+            brokers,
+            restart_brokers: false,
             startup,
         };
         inner.apply(settings, &images);
@@ -242,7 +238,8 @@ impl Inner {
         let settings = &self.settings;
         let mut kept = std::mem::take(&mut self.pets);
         let rules_changed = old.dream != settings.dream || old.mood != settings.mood;
-        self.restart_toss |= old.ui.open_sessions != settings.ui.open_sessions;
+        self.restart_brokers |= old.ui.open_sessions != settings.ui.open_sessions
+            || old.providers != settings.providers;
         for (i, config) in settings.pets.iter().enumerate() {
             let mut pet = match kept.iter().position(|p| p.id == config.id) {
                 Some(at) => kept.swap_remove(at),

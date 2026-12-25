@@ -15,7 +15,7 @@
           <button type="button" id="removePet">삭제</button>
         </p>
         <label>시세 제공자
-          <select id="quoteProvider"><option value="mock">모의 시세 (연습용)</option><option value="toss">토스증권</option></select>
+          <select id="quoteProvider"><option value="mock">모의 시세 (연습용)</option><option value="toss">토스증권</option><option value="kb">KB증권 (국내만)</option></select>
         </label>
         <label>시장
           <select id="market"><option value="kr">국내 (KRW)</option><option value="us">미국 (USD)</option></select>
@@ -23,6 +23,9 @@
         <label>종목 코드 <input id="symbol" required maxlength="12" pattern="[A-Za-z0-9.\-]+" /></label>
         <label>기준
           <select id="basisMode"><option value="manual">시작가</option><option value="average">평단가</option></select>
+        </label>
+        <label>평단가 조회
+          <select id="holdingsProvider"><option value="">시세와 같은 곳</option><option value="toss">토스증권</option><option value="kb">KB증권 (국내만)</option></select>
         </label>
         <label>시작가 <input id="startPrice" required inputmode="decimal" pattern="[0-9]+(\.[0-9]+)?" /></label>
         <button type="button" id="fillPrice">현재가로 채우기</button>
@@ -48,7 +51,7 @@
 
       <fieldset>
         <legend>증권사</legend>
-        <p class="note">토스증권 키는 이 PC의 OS 보안 저장소에만 저장하고 다시 보여 주지 않습니다. 시세와 평단가 조회에만 쓰며 주문 기능은 없습니다. 토스증권 설정 &gt; Open API에서 이 PC의 IP를 허용해야 합니다.</p>
+        <p class="note">키는 이 PC의 OS 보안 저장소에만 저장하고 다시 보여 주지 않습니다. 시세와 평단가 조회에만 쓰며 주문 기능은 없습니다. 토스증권은 설정 &gt; Open API에서 이 PC의 IP를 허용해야 합니다.</p>
         <p>토스증권: <strong id="tossStatus"></strong></p>
         <label>Client ID <input id="tossId" type="password" autocomplete="off" spellcheck="false" /></label>
         <label>Client Secret <input id="tossSecret" type="password" autocomplete="off" spellcheck="false" /></label>
@@ -57,6 +60,13 @@
         <button type="button" id="tossDisconnect">연결 해제</button>
         <p><label>평단가를 조회할 계좌 <select id="tossAccount" disabled></select></label>
         <button type="button" id="tossAccounts">계좌 불러오기</button></p>
+        <p>KB증권: <strong id="kbStatus"></strong></p>
+        <label>App Key <input id="kbKey" type="password" autocomplete="off" spellcheck="false" /></label>
+        <label>App Secret <input id="kbSecret" type="password" autocomplete="off" spellcheck="false" /></label>
+        <button type="button" id="kbConnect">연결하고 키 저장</button>
+        <button type="button" id="kbTest">연결 시험</button>
+        <button type="button" id="kbDisconnect">연결 해제</button>
+        <p class="note">KB증권은 국내 종목을 3초마다 조회하고, 평단가는 키를 발급받은 계좌에서 가져옵니다. 토스증권도 연결하면 토스의 장 운영 시간을 쓰고, KB증권만 연결하면 평일 09:00~15:30을 장중으로 봅니다. 이때는 공휴일과 시간외 거래를 구분하지 못합니다.</p>
       </fieldset>
 
       <fieldset>

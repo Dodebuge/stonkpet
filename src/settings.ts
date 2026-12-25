@@ -134,6 +134,7 @@ function fillPet() {
   $("market").value = pet.market;
   $("symbol").value = pet.symbol;
   $("basisMode").value = pet.basis.mode;
+  $("holdingsProvider").value = pet.basis.holdingsProvider === pet.quoteProvider ? "" : (pet.basis.holdingsProvider ?? "");
   $("startPrice").value = pet.basis.startPrice;
   fillCharacter();
 }
@@ -190,7 +191,7 @@ function readForm() {
   pet.market = $("market").value;
   pet.symbol = $("symbol").value.trim().toUpperCase();
   pet.basis.mode = $("basisMode").value;
-  pet.basis.holdingsProvider = pet.basis.mode === "average" ? pet.quoteProvider : null;
+  pet.basis.holdingsProvider = $("holdingsProvider").value || null;
   pet.basis.startPrice = $("startPrice").value.trim();
   pet.basis.currency = pet.market === "kr" ? "KRW" : "USD";
   next.characters[pet.character] = readCharacter();
@@ -222,6 +223,13 @@ async function showToss() {
   $<HTMLButtonElement>("tossDisconnect").disabled = !connected;
   $<HTMLButtonElement>("tossAccounts").disabled = !connected;
   if (!connected) showAccounts([]);
+}
+
+async function showKb() {
+  const connected = await invoke<boolean>("kb_connected");
+  $("kbStatus").textContent = connected ? "키 등록됨" : "연결 안 됨";
+  $<HTMLButtonElement>("kbTest").disabled = !connected;
+  $<HTMLButtonElement>("kbDisconnect").disabled = !connected;
 }
 
 interface Account {
@@ -350,6 +358,33 @@ $("tossDisconnect").addEventListener("click", () =>
     say("저장된 키를 지웠습니다");
   }),
 );
+$("kbConnect").addEventListener("click", () =>
+  void run(async () => {
+    say("KB증권에 연결하는 중...");
+    const keys = { appKey: $("kbKey").value, appSecret: $("kbSecret").value };
+    const result = await invoke<string>("connect_kb", keys);
+    $("kbKey").value = $("kbSecret").value = "";
+    await showKb();
+    const used = $("quoteProvider").value === "kb" || $("holdingsProvider").value === "kb";
+    say(result + (used ? "" : ". 시세 제공자나 평단가 조회를 KB증권으로 바꾸고 저장하세요"));
+  }),
+);
+$("kbTest").addEventListener("click", () =>
+  void run(async () => {
+    say("연결을 시험하는 중...");
+    say(await invoke<string>("test_kb"));
+  }),
+);
+$("kbDisconnect").addEventListener("click", () =>
+  void run(async () => {
+    try {
+      await invoke("disconnect_kb");
+    } finally {
+      await showKb();
+    }
+    say("저장된 키를 지웠습니다");
+  }),
+);
 $("pickBase").addEventListener("click", () => void run(() => pick($("basePath"), true)));
 $("inspect").addEventListener("click", () => void run(inspect));
 $("fillPrice").addEventListener("click", () =>
@@ -380,5 +415,6 @@ await run(async () => {
   rememberModes(settings);
   fill();
   await showToss();
+  await showKb();
   await inspect();
 });

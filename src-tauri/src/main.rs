@@ -28,6 +28,7 @@ mod vault;
 mod windows;
 
 use images::Dirs;
+use source::Brokers;
 use state::AppState;
 use tauri::http::{header, Response, StatusCode};
 use tauri::{App, Manager, Runtime, UriSchemeContext};
@@ -66,6 +67,10 @@ fn main() {
             commands::disconnect_toss,
             commands::toss_accounts,
             commands::select_toss_account,
+            commands::kb_connected,
+            commands::connect_kb,
+            commands::test_kb,
+            commands::disconnect_kb,
         ])
         .on_window_event(windows::on_event)
         .setup(setup)
@@ -80,7 +85,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         home: app.path().home_dir()?,
         settings: app.path().app_config_dir()?,
     };
-    app.manage(AppState::load(dirs, vault::load(vault::TOSS)));
+    app.manage(AppState::load(dirs, Brokers::from_vault()));
     menu::build(app)?;
 
     let handle = app.handle().clone();

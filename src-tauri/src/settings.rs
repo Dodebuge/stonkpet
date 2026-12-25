@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 use stockpet_core::behavior::Behavior;
 use stockpet_core::dream::{Dream, DreamBasis};
 use stockpet_core::mood::{Mood, MoodClassifier};
@@ -30,7 +31,7 @@ pub struct Settings {
     pub dream: DreamConfig,
     #[serde(default)]
     pub characters: BTreeMap<String, Character>,
-    /// 증권사 설정. 아직 쓰는 값이 없어 내용을 그대로 보존한다. 키는 여기에 두지 않는다.
+    /// 증권사 설정. 지금은 `kb.pollSeconds`만 쓰고 나머지는 그대로 보존한다. 키는 두지 않는다.
     #[serde(default)]
     pub providers: serde_json::Value,
     #[serde(default)]
@@ -54,6 +55,12 @@ impl PetConfig {
             market: self.market,
             code: self.symbol.clone(),
         }
+    }
+
+    /// 평단가를 조회할 곳. 따로 고르지 않았으면 시세 제공자와 같다.
+    pub fn holdings_provider(&self) -> &str {
+        let chosen = self.basis.holdings_provider.as_ref();
+        chosen.unwrap_or(&self.quote_provider)
     }
 }
 
@@ -253,6 +260,12 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// KB 현재가를 조회하는 간격. 기본 3초, 1~60초.
+    pub fn kb_poll(&self) -> Duration {
+        let seconds = self.providers["kb"]["pollSeconds"].as_u64().unwrap_or(3);
+        Duration::from_secs(seconds.clamp(1, 60))
+    }
+
     /// 모의 시세로 움직일 종목과 기준 가격.
     pub fn mock_symbols(&self) -> Vec<(Symbol, Decimal)> {
         let mock = self.pets.iter().filter(|p| p.quote_provider == "mock");
@@ -290,16 +303,17 @@ impl Settings {
             if !code_ok {
                 return Err("종목 코드는 영문, 숫자, '.', '-'로 12자 이내여야 합니다".into());
             }
-            if !matches!(pet.quote_provider.as_str(), "mock" | "toss") {
-                return Err(format!(
-                    "지원하지 않는 시세 제공자입니다: {}",
-                    pet.quote_provider
-                ));
+            let (quotes, holdings) = (pet.quote_provider.as_str(), pet.holdings_provider());
+            for name in [quotes, holdings] {
+                if !matches!(name, "mock" | "toss" | "kb") {
+                    return Err(format!("지원하지 않는 제공자입니다: {name}"));
+                }
+                if name == "kb" && pet.market != Market::Kr {
+                    return Err("KB증권은 국내 종목만 지원합니다".into());
+                }
             }
-            // ponytail: 평단가는 시세와 같은 곳에서만 받는다. KB를 추가할 때 따로 고르게 한다.
-            let holdings = pet.basis.holdings_provider.as_ref();
-            if holdings.is_some_and(|name| *name != pet.quote_provider) {
-                return Err("평단가는 시세 제공자와 같은 증권사에서만 조회할 수 있습니다".into());
+            if (quotes == "mock") != (holdings == "mock") {
+                return Err("모의 시세와 실제 평단가는 함께 쓸 수 없습니다".into());
             }
             if pet.basis.start_price <= Decimal::ZERO {
                 return Err(format!("{}: 시작가는 0보다 커야 합니다", pet.symbol));
@@ -430,7 +444,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_values() {
-        let broken: [fn(&mut Settings); 12] = [
+        let broken: [fn(&mut Settings); 13] = [
             |s| s.pets[0].basis.holdings_provider = Some("toss".into()),
             |s| s.schema_version = 2,
             |s| s.pets.push(s.pets[0].clone()), // 같은 id
@@ -447,10 +461,22 @@ mod tests {
             |s| s.pets[0].symbol = "../x".into(),
             |s| s.pets[0].basis.start_price = Decimal::ZERO,
             |s| s.pets[0].basis.currency = "USD".into(),
-            |s| s.pets[0].quote_provider = "kb".into(),
+            |s| s.pets[0].quote_provider = "other".into(),
+            |s| {
+                s.pets[0].quote_provider = "kb".into(); // 미국 종목
+                s.pets[0].market = Market::Us;
+                s.pets[0].basis.currency = "USD".into();
+            },
             |s| s.characters.clear(),
             |s| s.dream.threshold = Decimal::ZERO,
         ];
+        let mut mixed = Settings::default();
+        mixed.pets[0].quote_provider = "toss".into();
+        mixed.pets[0].basis.holdings_provider = Some("kb".into());
+        assert!(mixed.validate().is_ok());
+        assert_eq!(mixed.kb_poll().as_secs(), 3);
+        mixed.providers = serde_json::json!({ "kb": { "pollSeconds": 0 } });
+        assert_eq!(mixed.kb_poll().as_secs(), 1);
         assert!(Settings::default().validate().is_ok());
         for change in broken {
             let mut settings = Settings::default();
