@@ -75,9 +75,28 @@ pub fn quote_change(
     change_percent(quote.price, basis).ok_or("등락률을 계산할 수 없습니다")
 }
 
+/// 액면분할이나 병합을 의심할 만큼 가격이 달라졌는지 (45% 이상, 설계서 3.3).
+pub fn looks_split(before: Decimal, now: Decimal) -> bool {
+    change_percent(now, before).is_some_and(|c| c.abs() >= Decimal::from(45))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_is_suspected_from_45_percent() {
+        for (now, expected) in [
+            (50, true),
+            (55, true),
+            (56, false),
+            (144, false),
+            (145, true),
+        ] {
+            assert_eq!(looks_split(Decimal::ONE_HUNDRED, now.into()), expected);
+        }
+        assert!(!looks_split(Decimal::ZERO, Decimal::ONE));
+    }
 
     #[test]
     fn change_and_currency() {
