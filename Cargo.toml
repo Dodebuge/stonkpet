@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/stockpet-core", "src-tauri"]
+members = ["crates/stockpet-core", "crates/stockpet-providers", "src-tauri"]
 resolver = "2"
 
 [workspace.dependencies]

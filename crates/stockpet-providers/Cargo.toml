@@ -1,0 +1,16 @@
+[package]
+name = "stockpet-providers"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+async-trait = "0.1"
+chrono = { workspace = true, features = ["clock"] }
+rust_decimal.workspace = true
+stockpet-core = { path = "../stockpet-core" }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "test-util"] }

@@ -1,0 +1,76 @@
+//! 시세, 보유 종목, 일봉, 장 운영 시간 제공자 (설계서 6장 "주요 타입").
+//!
+//! 앱은 아래 트레이트만 알고 증권사별 차이는 모른다. 지금은 [`mock`]만 있으며
+//! 토스증권은 M3, KB증권은 M4에서 추가한다. 이 크레이트에는 조회 기능만 둔다.
+
+pub mod mock;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use stockpet_core::quote::{AverageCost, DailyClose, Market, Quote, Symbol};
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    Connecting,
+    Live,
+    Reconnecting,
+    ActionRequired,
+}
+
+pub enum ProviderEvent {
+    Quote(Quote),
+    State(ConnectionState),
+    Rejected(Symbol),
+}
+
+#[async_trait]
+pub trait QuoteProvider: Send + Sync {
+    fn supported_markets(&self) -> &[Market];
+    /// 취소될 때까지 실행한다. 종목 목록이 바뀌면 `symbols`로 전달된다.
+    async fn run(
+        &self,
+        symbols: watch::Receiver<Vec<Symbol>>,
+        events: mpsc::Sender<ProviderEvent>,
+        cancel: CancellationToken,
+    ) -> Result<(), ProviderError>;
+}
+
+#[async_trait]
+pub trait HoldingsProvider: Send + Sync {
+    /// 조회 실패는 `Err`, 미보유는 결과 목록에 없는 것으로 구분한다.
+    async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError>;
+}
+
+#[async_trait]
+pub trait DailyCloseProvider: Send + Sync {
+    /// 끝난 거래일의 종가를 최신순으로 반환한다. 진행 중인 거래일은 제외한다.
+    async fn recent_closes(
+        &self,
+        symbol: &Symbol,
+        count: usize,
+    ) -> Result<Vec<DailyClose>, ProviderError>;
+}
+
+#[async_trait]
+pub trait MarketCalendar: Send + Sync {
+    /// 설정의 openSessions에 따라 정규장 또는 전체 세션으로 판단한다.
+    async fn is_open(&self, market: Market, now: DateTime<Utc>) -> Result<bool, ProviderError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderError {
+    #[error("network error")]
+    Network,
+    #[error("authentication failed")]
+    Unauthorized,
+    #[error("access denied")]
+    Forbidden,
+    #[error("rate limited")]
+    RateLimited {
+        retry_after: Option<std::time::Duration>,
+    },
+    #[error("unexpected response")]
+    InvalidResponse,
+}
