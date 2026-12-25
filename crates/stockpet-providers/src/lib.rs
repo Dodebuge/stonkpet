@@ -1,9 +1,10 @@
 //! 시세, 보유 종목, 일봉, 장 운영 시간 제공자 (설계서 6장 "주요 타입").
 //!
-//! 앱은 아래 트레이트만 알고 증권사별 차이는 모른다. 지금은 [`mock`]만 있으며
-//! 토스증권은 M3, KB증권은 M4에서 추가한다. 이 크레이트에는 조회 기능만 둔다.
+//! 앱은 아래 트레이트만 알고 증권사별 차이는 모른다. [`mock`]은 모의 시세, [`toss`]는
+//! 토스증권이다. KB증권은 M4에서 추가한다. 이 크레이트에는 조회 기능만 둔다.
 
 pub mod mock;
+pub mod toss;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -35,6 +36,10 @@ pub trait QuoteProvider: Send + Sync {
         events: mpsc::Sender<ProviderEvent>,
         cancel: CancellationToken,
     ) -> Result<(), ProviderError>;
+    /// 화면에 보여 줄 종목명. 제공하지 않으면 `None`.
+    async fn name(&self, _symbol: &Symbol) -> Result<Option<String>, ProviderError> {
+        Ok(None)
+    }
 }
 
 #[async_trait]
@@ -73,4 +78,9 @@ pub enum ProviderError {
     },
     #[error("unexpected response")]
     InvalidResponse,
+    #[error("unknown symbol")]
+    UnknownSymbol,
+    /// 장이 막 끝나 종가가 아직 확정되지 않았다. 잠시 뒤 다시 조회한다.
+    #[error("not ready yet")]
+    NotReady,
 }

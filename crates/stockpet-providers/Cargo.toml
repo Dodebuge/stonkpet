@@ -5,12 +5,18 @@ edition = "2021"
 
 [dependencies]
 async-trait = "0.1"
-chrono = { workspace = true, features = ["clock"] }
+chrono = { workspace = true, features = ["clock", "serde"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# native-tls: OS의 TLS와 인증서 저장소를 쓴다. 별도 암호 라이브러리를 빌드하지 않는다.
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "native-tls", "query"] }
 rust_decimal.workspace = true
+serde.workspace = true
+serde_json = "1"
 stockpet-core = { path = "../stockpet-core" }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "test-util"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "test-util"] }
