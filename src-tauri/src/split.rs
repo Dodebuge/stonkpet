@@ -19,8 +19,8 @@ struct Last {
 
 pub struct SplitWatch {
     path: PathBuf,
-    /// ponytail: 종목 하나만 기억한다. 여러 종목을 띄우는 M5에서 종목별로 늘린다.
-    last: Option<Last>,
+    /// 종목별 마지막 가격.
+    last: Vec<Last>,
     saved_at: Option<Instant>,
 }
 
@@ -30,7 +30,8 @@ impl SplitWatch {
         let path = dir.join("last-price.json");
         let last = std::fs::read(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         Self {
             path,
             last,
@@ -45,11 +46,17 @@ impl SplitWatch {
             code: quote.symbol.code.clone(),
             price: quote.price,
         };
-        let same = |old: &&Last| old.market == now.market && old.code == now.code;
-        let old = self.last.as_ref().filter(same);
-        let split = old.is_some_and(|old| looks_split(old.price, now.price));
-        let new_symbol = old.is_none();
-        self.last = Some(now);
+        let same = |old: &&mut Last| old.market == now.market && old.code == now.code;
+        let (split, new_symbol) = match self.last.iter_mut().find(same) {
+            Some(old) => {
+                let before = std::mem::replace(&mut old.price, now.price);
+                (looks_split(before, now.price), false)
+            }
+            None => {
+                self.last.push(now);
+                (false, true)
+            }
+        };
         if split || new_symbol || self.saved_at.is_none_or(|t| t.elapsed() >= SAVE_EVERY) {
             self.saved_at = Some(Instant::now());
             if let Ok(json) = serde_json::to_vec(&self.last) {
@@ -87,6 +94,7 @@ mod tests {
             !watch.check(&quote("TSLA", 400)),
             "다른 종목과 비교하지 않는다"
         );
+        assert!(!watch.check(&quote("AAPL", 102)), "종목별로 기억한다");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

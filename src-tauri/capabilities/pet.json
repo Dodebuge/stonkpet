@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "pet",
   "description": "캐릭터 창: 그림 재생, 드래그, 우클릭 메뉴만 허용한다.",
-  "windows": ["pet"],
+  "windows": ["pet:*"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",

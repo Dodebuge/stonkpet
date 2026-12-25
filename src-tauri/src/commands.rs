@@ -4,13 +4,14 @@ use crate::images::CharacterSet;
 use crate::menu::{self, PetMenu};
 use crate::settings::{Character, Settings};
 use crate::source::guide;
-use crate::state::{next_generation, wants_fixed, AppState, Bubble, View};
+use crate::state::{load_images, next_generation, AppState, Bubble, View};
 use crate::{vault, windows};
 use serde::Serialize;
 use std::sync::Arc;
 use stockpet_core::quote::{Market, Symbol};
 use stockpet_providers::toss::{Credentials, TossClient};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -19,9 +20,17 @@ fn text(e: impl std::fmt::Display) -> String {
 
 // ---- 캐릭터 창 ----
 
+const NO_PET: &str = "캐릭터를 찾을 수 없습니다";
+
+/// 부른 창이 맡은 캐릭터의 id.
+fn pet_id(window: &WebviewWindow) -> Result<&str, String> {
+    windows::pet_id(window.label()).ok_or_else(|| NO_PET.into())
+}
+
 #[tauri::command]
-pub fn pet_view(state: State<AppState>) -> View {
-    state.lock().view()
+pub fn pet_view(window: WebviewWindow, state: State<AppState>) -> Result<View, String> {
+    let mut inner = state.lock();
+    Ok(inner.pet(pet_id(&window)?).ok_or(NO_PET)?.view())
 }
 
 /// 첫 그림을 그린 뒤에 불러 흰 화면이 번쩍이지 않게 한다.
@@ -34,8 +43,9 @@ pub fn pet_ready(window: WebviewWindow) -> Result<(), String> {
 pub fn drag_start(window: WebviewWindow, state: State<AppState>) -> Result<(), String> {
     let fixed = {
         let mut inner = state.lock();
-        inner.pet.start_drag();
-        inner.pet.is_fixed()
+        let pet = inner.pet(pet_id(&window)?).ok_or(NO_PET)?;
+        pet.pet.start_drag();
+        pet.pet.is_fixed()
     };
     if fixed {
         return window.start_dragging().map_err(text); // 고정 모드는 OS가 창을 옮긴다
@@ -45,14 +55,18 @@ pub fn drag_start(window: WebviewWindow, state: State<AppState>) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn drag_end(state: State<AppState>) {
-    state.lock().pet.release();
+pub fn drag_end(window: WebviewWindow, state: State<AppState>) -> Result<(), String> {
+    let mut inner = state.lock();
+    inner.pet(pet_id(&window)?).ok_or(NO_PET)?.pet.release();
+    Ok(())
 }
 
 /// 웹뷰 이벤트 처리와 겹치지 않도록 async로 두어 메뉴를 나중에 띄운다.
 #[tauri::command]
-pub async fn pet_menu(window: WebviewWindow, menu: State<'_, PetMenu>) -> Result<(), String> {
-    window.popup_menu(&menu.0).map_err(text)
+pub async fn pet_menu(window: WebviewWindow, shown: State<'_, PetMenu>) -> Result<(), String> {
+    let menu = menu::for_pet(window.app_handle(), pet_id(&window)?).map_err(text)?;
+    shown.keep(menu.clone());
+    window.popup_menu(&menu).map_err(text)
 }
 
 // ---- 말풍선 창 ----
@@ -69,16 +83,36 @@ pub fn bubble_ready(window: WebviewWindow, state: State<AppState>) -> Result<(),
             lines,
             ..Bubble::default()
         };
-        inner.notify(bubble, 10);
+        if let Some(pet) = inner.pets.first_mut() {
+            pet.notify(bubble, 10);
+        }
     }
     Ok(())
 }
 
 // ---- 설정 창 ----
 
+/// 자동 실행은 OS 설정에서도 끌 수 있으므로 실제로 등록된 상태를 돌려준다.
 #[tauri::command]
-pub fn get_settings(state: State<AppState>) -> Settings {
-    state.lock().settings.clone()
+pub fn get_settings(app: AppHandle, state: State<AppState>) -> Settings {
+    let mut settings = state.lock().settings.clone();
+    if let Ok(on) = app.autolaunch().is_enabled() {
+        settings.ui.start_at_login = on;
+    }
+    settings
+}
+
+/// 자동 실행을 바뀐 경우에만 OS에 등록하거나 해제한다.
+fn set_autostart(app: &AppHandle, on: bool) -> Result<(), String> {
+    let auto = app.autolaunch();
+    if auto.is_enabled().map_err(text)? == on {
+        return Ok(());
+    }
+    if on && cfg!(debug_assertions) {
+        return Err("개발 실행에서는 자동 실행을 켤 수 없습니다".into());
+    }
+    let result = if on { auto.enable() } else { auto.disable() };
+    result.map_err(|e| format!("자동 실행을 바꾸지 못했습니다: {e}"))
 }
 
 /// 동작 하나의 확인 결과.
@@ -121,38 +155,16 @@ pub async fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     settings.validate()?;
-    let (pet, character) = settings.active().ok_or("캐릭터 설정이 없습니다")?;
-    let (images, reports) = CharacterSet::load(character, &state.dirs, next_generation());
-    let errors: Vec<String> = reports
-        .into_iter()
-        .filter_map(|r| Some(format!("{}: {}", r.key.name(), r.result.err()?)))
-        .collect();
+    let (images, errors) = load_images(&settings, &state.dirs);
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
+    set_autostart(&app, settings.ui.start_at_login)?;
     settings.save(&state.settings_path)?;
 
-    let symbol = pet.symbol();
-    let display_size = character.display_size;
-    state.mock.set_symbol(symbol.clone(), pet.basis.start_price);
-    state.symbols.send_replace(vec![symbol]);
-    {
-        let mut inner = state.lock();
-        let old = &inner.settings;
-        let provider = |s: &Settings| s.active().map(|(pet, _)| pet.quote_provider.clone());
-        let new_source = provider(old) != provider(&settings)
-            || old.ui.open_sessions != settings.ui.open_sessions;
-        let reset =
-            old.pets != settings.pets || old.dream != settings.dream || old.mood != settings.mood;
-        inner.reset |= reset;
-        inner.pet.set_fixed(wants_fixed(&settings));
-        inner.images = images;
-        inner.settings = settings;
-        if new_source {
-            state.restart_source(&mut inner);
-        }
-    }
-    windows::resize_pet(&app, display_size);
+    state.mock.set_symbols(&settings.mock_symbols());
+    state.lock().apply(settings, &images);
+    windows::sync_pets(&app).map_err(text)?;
     menu::sync(&app);
     state.wake_motion();
     Ok(())
@@ -193,12 +205,14 @@ pub async fn current_price(
         let quote = client.price(&symbol).await.map_err(|e| guide(&e))?;
         return Ok(quote.price.to_string());
     }
-    match &state.lock().status.price {
-        Some((s, price)) if s.market == market && s.code == symbol => Ok(price.to_string()),
-        _ => {
-            Err("이 종목의 시세가 아직 없습니다. 시작가를 입력해 저장한 뒤 다시 시도하세요".into())
-        }
-    }
+    let inner = state.lock();
+    let mut prices = inner.pets.iter().filter_map(|p| p.status.price.as_ref());
+    prices
+        .find(|(s, _)| s.market == market && s.code == symbol)
+        .map(|(_, price)| price.to_string())
+        .ok_or_else(|| {
+            "이 종목의 시세가 아직 없습니다. 시작가를 입력해 저장한 뒤 다시 시도하세요".into()
+        })
 }
 
 // 증권사 키는 웹뷰에서 한 번 받기만 한다. 저장된 키를 돌려주는 명령은 만들지 않는다.
@@ -235,7 +249,7 @@ pub async fn connect_toss(
     {
         let mut inner = state.lock();
         inner.toss = Some(Arc::new(client));
-        state.restart_source(&mut inner);
+        inner.restart_toss = true;
     }
     Ok(match saved {
         Ok(()) => "토스증권에 연결했습니다".into(),
@@ -248,7 +262,7 @@ pub async fn connect_toss(
 pub async fn test_toss(state: State<'_, AppState>) -> Result<String, String> {
     let client = toss_client(&state)?;
     client.check().await.map_err(|e| guide(&e))?;
-    state.restart_source(&mut state.lock());
+    state.lock().restart_toss = true;
     Ok("토스증권에 정상으로 연결됩니다".into())
 }
 
@@ -258,7 +272,7 @@ pub async fn disconnect_toss(state: State<'_, AppState>) -> Result<(), String> {
     {
         let mut inner = state.lock();
         inner.toss = None;
-        state.restart_source(&mut inner);
+        inner.restart_toss = true;
     }
     vault::run(|| vault::delete(vault::TOSS)).await
 }
@@ -296,7 +310,7 @@ pub async fn select_toss_account(seq: i64, state: State<'_, AppState>) -> Result
         return Err("계좌를 찾을 수 없습니다. 목록을 다시 불러오세요".into());
     }
     client.set_account(seq);
-    state.restart_source(&mut state.lock()); // 이전 계좌의 평단가를 버린다
+    state.lock().restart_toss = true; // 이전 계좌의 평단가를 버린다
     let keys = client.credentials();
     vault::run(move || vault::save(vault::TOSS, &keys)).await
 }

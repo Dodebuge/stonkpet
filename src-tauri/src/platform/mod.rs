@@ -28,3 +28,27 @@ pub fn fixed_mode_reason() -> Option<&'static str> {
     }
     None
 }
+
+#[cfg(windows)]
+#[path = "fullscreen_windows.rs"]
+mod fullscreen;
+
+/// macOS는 전체 화면 앱이 별도 공간을 쓰므로 캐릭터가 따라가지 않을 것으로 본다(미확인).
+/// Ubuntu는 구현하지 않았다.
+#[cfg(not(windows))]
+mod fullscreen {
+    use tauri::WebviewWindow;
+
+    #[derive(Default)]
+    pub struct Fullscreen;
+
+    impl Fullscreen {
+        pub fn covers(&mut self, _: &WebviewWindow) -> bool {
+            false
+        }
+    }
+
+    pub fn set_shown(_: &WebviewWindow, _: bool) {}
+}
+
+pub use fullscreen::{set_shown, Fullscreen};

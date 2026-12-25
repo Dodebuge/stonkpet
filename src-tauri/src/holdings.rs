@@ -1,5 +1,6 @@
 //! 평단가를 5분마다 조회한다 (설계서 3.2).
 //!
+//! 한 번에 보유 종목 전체를 받으므로 같은 증권사를 쓰는 캐릭터가 결과를 함께 쓴다.
 //! 시세와 따로 실행하므로 여기서 생긴 문제는 시세를 멈추지 않는다. 조회에 실패하면
 //! 마지막으로 성공한 값을 남겨 둔다.
 
@@ -8,9 +9,9 @@ use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::Duration;
 use stockpet_core::basis::Average;
-use stockpet_core::quote::Symbol;
+use stockpet_core::quote::{AverageCost, Symbol};
 use stockpet_providers::{HoldingsProvider, ProviderError};
-use tokio::sync::{watch, Notify};
+use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 const REFRESH: Duration = Duration::from_secs(300);
@@ -18,37 +19,47 @@ const RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
 pub struct Checked {
-    pub average: Average,
+    /// 마지막으로 성공한 조회 결과. 한 번도 성공하지 못했으면 `None`.
+    costs: Option<Vec<AverageCost>>,
     /// 마지막으로 성공한 조회 시각.
     pub at: Option<DateTime<Utc>>,
     /// 마지막 조회가 실패했으면 그 이유.
     pub error: Option<String>,
 }
 
-/// 종목 하나의 평단가 조회. 버리면 멈춘다.
+impl Checked {
+    /// 이 종목의 평단가. "아직 모름"과 "보유하지 않음"을 구분한다.
+    pub fn average(&self, symbol: &Symbol) -> Average {
+        let Some(costs) = &self.costs else {
+            return Average::Unknown;
+        };
+        let held = costs.iter().find(|c| c.symbol == *symbol);
+        held.map_or(Average::NotHeld, |c| Average::Held {
+            price: c.average_price,
+            currency: c.currency.clone(),
+        })
+    }
+}
+
+/// 증권사 하나의 평단가 조회. 버리면 멈춘다.
 pub struct HoldingsWatch {
-    pub symbol: Symbol,
     pub checked: watch::Receiver<Checked>,
     _stop: DropGuard,
 }
 
 impl HoldingsWatch {
-    pub fn start(
-        provider: Arc<dyn HoldingsProvider>,
-        symbol: Symbol,
-        refresh: Arc<Notify>,
-    ) -> Self {
+    /// `refresh`가 바뀌면 기다리지 않고 바로 다시 조회한다.
+    pub fn start(provider: Arc<dyn HoldingsProvider>, refresh: watch::Receiver<()>) -> Self {
         let (tx, checked) = watch::channel(Checked::default());
         let stop = CancellationToken::new();
-        let (token, wanted) = (stop.clone(), symbol.clone());
+        let token = stop.clone();
         tauri::async_runtime::spawn(async move {
             tokio::select! {
                 () = token.cancelled() => {}
-                () = poll(&*provider, &wanted, &refresh, &tx) => {}
+                () = poll(&*provider, refresh, &tx) => {}
             }
         });
         Self {
-            symbol,
             checked,
             _stop: stop.drop_guard(),
         }
@@ -57,8 +68,7 @@ impl HoldingsWatch {
 
 async fn poll(
     provider: &dyn HoldingsProvider,
-    symbol: &Symbol,
-    refresh: &Notify,
+    mut refresh: watch::Receiver<()>,
     out: &watch::Sender<Checked>,
 ) {
     loop {
@@ -78,12 +88,8 @@ async fn poll(
         };
         out.send_modify(|checked| match result {
             Ok(costs) => {
-                let held = costs.into_iter().find(|c| c.symbol == *symbol);
                 *checked = Checked {
-                    average: held.map_or(Average::NotHeld, |c| Average::Held {
-                        price: c.average_price,
-                        currency: c.currency,
-                    }),
+                    costs: Some(costs),
                     at: Some(Utc::now()),
                     error: None,
                 };
@@ -98,7 +104,7 @@ async fn poll(
         };
         tokio::select! {
             () = timer => {}
-            () = refresh.notified() => {}
+            Ok(()) = refresh.changed() => {}
         }
     }
 }
@@ -109,7 +115,7 @@ mod tests {
     use async_trait::async_trait;
     use rust_decimal::Decimal;
     use std::sync::Mutex;
-    use stockpet_core::quote::{AverageCost, Market};
+    use stockpet_core::quote::Market;
 
     /// 정해 둔 결과를 차례로 돌려준다.
     struct Script(Mutex<Vec<Result<Vec<AverageCost>, ProviderError>>>);
@@ -141,19 +147,19 @@ mod tests {
             Err(ProviderError::AccountRequired),
         ]));
         let (tx, mut rx) = watch::channel(Checked::default());
-        let refresh = Notify::new();
+        let refresh = watch::Sender::new(());
         let check = async {
             let mut seen = Vec::new();
             for _ in 0..4 {
                 rx.changed().await.unwrap();
                 let now = rx.borrow_and_update().clone();
-                seen.push((now.average, now.error.is_some()));
-                refresh.notify_one();
+                seen.push((now.average(&symbol), now.error.is_some()));
+                refresh.send_replace(());
             }
             seen
         };
         let seen = tokio::select! {
-            () = poll(&script, &symbol, &refresh, &tx) => unreachable!(),
+            () = poll(&script, refresh.subscribe(), &tx) => unreachable!(),
             seen = check => seen,
         };
         let held = Average::Held {

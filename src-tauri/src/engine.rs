@@ -1,18 +1,23 @@
 //! 시세를 기분과 꿈으로 바꾸는 루프 (설계서 6장).
 //!
-//! 제공자가 보낸 시세 중 최신값만 남기고 0.25초마다 등락률, 기분, 꿈을 계산해
-//! [`crate::state::Status`]에 쓴다. 캐릭터의 움직임은 모른다.
+//! 0.25초마다 캐릭터별로 등락률, 기분, 꿈을 계산해 [`crate::state::Status`]에 쓴다.
+//! 캐릭터의 움직임은 모른다.
+//!
+//! - [`Link`]: 제공자 하나와의 연결. 토스는 동시 연결 수가 정해져 있어 같은 제공자를 쓰는
+//!   캐릭터가 모두 함께 쓴다. 종목별로 최신 시세만 남긴다.
+//! - [`Track`]: 캐릭터 하나의 기분과 꿈.
 //!
 //! 장 운영 시간과 종가 조회는 오래 걸릴 수 있어 [`watch_market`]이 따로 맡는다.
 //! [`Engine::evaluate`]는 네트워크를 기다리지 않는다.
 
 use crate::holdings::{Checked, HoldingsWatch};
-use crate::settings::{BasisMode, ColorScheme, Settings};
-use crate::source::{guide, Source};
+use crate::settings::{BasisMode, ColorScheme, PetConfig, Settings};
+use crate::source::{self, guide, Source};
 use crate::split::SplitWatch;
-use crate::state::{AppState, Bubble, Inner, Status};
+use crate::state::{AppState, Bubble, PetState, Status};
 use chrono::{Local, Utc};
 use rust_decimal::Decimal;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use stockpet_core::basis::{self, Average, Basis, Kind};
@@ -29,6 +34,8 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 const EVALUATE_EVERY: Duration = Duration::from_millis(250);
 /// 장 정보 조회에 실패한 뒤 다시 시도할 때까지의 간격.
 const RETRY: Duration = Duration::from_secs(10);
+/// 다음 계산까지 쌓아 둘 수 있는 시세 수. 넘치면 제공자가 잠깐 기다린다.
+const EVENT_QUEUE: usize = 4096;
 
 /// 천천히 바뀌는 장 정보. 아직 모르는 값은 `None`.
 #[derive(Clone, Default)]
@@ -39,27 +46,34 @@ struct Facts {
     name: Option<String>,
 }
 
-/// 제공자 하나를 쓰는 동안의 연결. 버리면 작업도 모두 멈춘다.
-struct Session {
+/// 제공자 하나와의 연결. 버리면 작업도 모두 멈춘다.
+struct Link {
     source: Source,
+    symbols: watch::Sender<Vec<Symbol>>,
     events: mpsc::Receiver<ProviderEvent>,
-    facts: watch::Receiver<Facts>,
+    latest: HashMap<Symbol, Quote>,
+    connection: ConnectionState,
+    /// 평단가를 쓸 때만 조회한다.
+    holdings: Option<HoldingsWatch>,
+    /// 마지막으로 알린 평단가 조회 오류. 같은 내용은 한 번만 알린다.
+    holdings_error: Option<String>,
     /// 사용자가 조치해야 다시 받을 수 있는 이유.
     problem: Arc<OnceLock<String>>,
     problem_shown: bool,
     stop: CancellationToken,
     _stop: DropGuard,
-    _stop_facts: Option<DropGuard>,
 }
 
-impl Session {
-    fn start(source: Source, symbols: watch::Receiver<Vec<Symbol>>) -> Self {
-        let (tx, events) = mpsc::channel(256);
+impl Link {
+    fn start(source: Source, symbols: Vec<Symbol>) -> Self {
+        let (tx, events) = mpsc::channel(EVENT_QUEUE);
+        let symbols = watch::Sender::new(symbols);
         let stop = CancellationToken::new();
         let problem = Arc::new(OnceLock::new());
         match source.data.clone() {
             Some(data) => {
                 let (stop, problem) = (stop.clone(), problem.clone());
+                let symbols = symbols.subscribe();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = data.run(symbols, tx, stop.clone()).await {
                         let _ = problem.set(guide(&e)); // 먼저 알려진 이유를 남긴다
@@ -73,22 +87,34 @@ impl Session {
         }
         Self {
             source,
+            symbols,
             events,
-            facts: watch::channel(Facts::default()).1,
+            latest: HashMap::new(),
+            connection: ConnectionState::Connecting,
+            holdings: None,
+            holdings_error: None,
             problem,
             problem_shown: false,
             _stop: stop.clone().drop_guard(),
             stop,
-            _stop_facts: None,
         }
     }
 
-    /// 장 정보를 처음부터 다시 조회한다.
-    fn restart_facts(&mut self, symbol: Symbol) {
+    /// 구독할 종목을 바꾼다. 빠진 종목의 시세는 버린다.
+    fn subscribe(&mut self, wanted: Vec<Symbol>) {
+        self.latest.retain(|symbol, _| wanted.contains(symbol));
+        self.symbols.send_if_modified(|now| {
+            let changed = *now != wanted;
+            *now = wanted;
+            changed
+        });
+    }
+
+    /// 종목의 장 정보를 처음부터 조회한다.
+    fn watch_facts(&self, symbol: Symbol) -> (watch::Receiver<Facts>, DropGuard) {
         let (tx, rx) = watch::channel(Facts::default());
         let stop = self.stop.child_token();
-        self.facts = rx;
-        self._stop_facts = Some(stop.clone().drop_guard());
+        let guard = stop.clone().drop_guard();
         let (source, problem, all) = (self.source.clone(), self.problem.clone(), self.stop.clone());
         tauri::async_runtime::spawn(async move {
             tokio::select! {
@@ -99,6 +125,7 @@ impl Session {
                 }
             }
         });
+        (rx, guard)
     }
 }
 
@@ -154,23 +181,37 @@ fn retryable<T>(result: Result<T, ProviderError>) -> Result<Option<T>, ProviderE
     }
 }
 
-struct Engine {
-    session: Session,
-    source: watch::Receiver<Source>,
-    split: SplitWatch,
-    /// 평단가를 쓸 때만 조회한다.
-    holdings: Option<HoldingsWatch>,
+/// 캐릭터 하나의 계산 상태.
+struct Track {
+    provider: String,
+    facts: Option<(watch::Receiver<Facts>, DropGuard)>,
     /// 지난 계산에 쓴 평단가. 바뀌면 꿈을 다시 정한다.
     average: Average,
-    /// 평단가에 관해 마지막으로 알린 문구. 같은 내용은 한 번만 알린다.
-    average_notice: Option<String>,
     mood: Mood,
     /// 처음 정한 기분은 "바뀐 것"이 아니므로 알리지 않는다.
     mood_known: bool,
-    latest: Option<Quote>,
-    connection: ConnectionState,
     open: bool,
     dream: DreamKeeper,
+}
+
+impl Track {
+    fn new(provider: &str) -> Self {
+        Self {
+            provider: provider.into(),
+            facts: None,
+            average: Average::Unknown,
+            mood: Mood::Calm,
+            mood_known: false,
+            open: true,
+            dream: DreamKeeper::default(),
+        }
+    }
+}
+
+struct Engine {
+    links: HashMap<String, Link>,
+    tracks: HashMap<String, Track>,
+    split: SplitWatch,
 }
 
 pub async fn run(app: AppHandle) {
@@ -178,105 +219,199 @@ pub async fn run(app: AppHandle) {
     let mut engine = Engine::new(&state);
     let mut tick = tokio::time::interval(EVALUATE_EVERY);
     loop {
-        tokio::select! {
-            Some(event) = engine.session.events.recv() => engine.on_event(&state, event),
-            _ = tick.tick() => engine.evaluate(&state),
+        tick.tick().await;
+        engine.evaluate(&state);
+    }
+}
+
+/// 이 종목을 쓰는 캐릭터마다 알린다.
+fn notify(state: &AppState, provider: &str, symbol: &Symbol, text: &str) {
+    let mut inner = state.lock();
+    let ids: Vec<String> = inner
+        .settings
+        .pets
+        .iter()
+        .filter(|p| p.quote_provider == provider && p.symbol() == *symbol)
+        .map(|p| p.id.clone())
+        .collect();
+    for id in ids {
+        if let Some(pet) = inner.pet(&id) {
+            pet.notify(Bubble::text(text), 10);
         }
     }
 }
 
 impl Engine {
     fn new(state: &AppState) -> Self {
-        let mut source = state.source.subscribe();
-        let current = source.borrow_and_update().clone();
-        state.lock().reset = true; // 첫 계산에서 장 정보 조회를 시작한다
         Self {
-            session: Session::start(current, state.symbols.subscribe()),
-            source,
+            links: HashMap::new(),
+            tracks: HashMap::new(),
             split: SplitWatch::load(&state.dirs.settings),
-            holdings: None,
-            average: Average::Unknown,
-            average_notice: None,
-            mood: Mood::Calm,
-            mood_known: false,
-            latest: None,
-            connection: ConnectionState::Connecting,
-            open: true,
-            dream: DreamKeeper::default(),
-        }
-    }
-
-    fn on_event(&mut self, state: &AppState, event: ProviderEvent) {
-        match event {
-            ProviderEvent::Quote(quote) => {
-                // 같은 종목이면 시각이 더 최신인 값만 반영한다.
-                let stale = self
-                    .latest
-                    .as_ref()
-                    .is_some_and(|old| old.symbol == quote.symbol && old.at > quote.at);
-                if !stale {
-                    if !self.session.source.is_mock && self.split.check(&quote) {
-                        let text = "액면분할이나 병합이 있었는지 확인하고 시작가를 수정하세요";
-                        state.lock().notify(Bubble::text(text), 10);
-                    }
-                    self.latest = Some(quote);
-                }
-            }
-            ProviderEvent::State(connection) => self.connection = connection,
-            ProviderEvent::Rejected(symbol) => {
-                let text = format!("종목 코드를 확인하세요: {}", symbol.code);
-                state.lock().notify(Bubble::text(text), 5);
-            }
         }
     }
 
     fn evaluate(&mut self, state: &AppState) {
-        // 설정과 제공자는 같은 잠금 안에서 바뀌므로 함께 읽는다.
-        let (settings, reset, new_source) = {
+        let (settings, resets, toss) = {
             let mut inner = state.lock();
-            let changed = self.source.has_changed().unwrap_or(false);
-            let source = changed.then(|| self.source.borrow_and_update().clone());
-            let reset = std::mem::take(&mut inner.reset);
-            (inner.settings.clone(), reset, source)
+            if std::mem::take(&mut inner.restart_toss) {
+                self.links.remove("toss");
+                self.tracks.retain(|_, track| track.provider != "toss");
+            }
+            let taken = |p: &mut PetState| (p.id.clone(), std::mem::take(&mut p.reset));
+            let resets: HashMap<String, bool> = inner.pets.iter_mut().map(taken).collect();
+            (inner.settings.clone(), resets, inner.toss.clone())
         };
-        let Some((pet, _)) = settings.active() else {
-            return;
-        };
-        let symbol = pet.symbol();
-        if let Some(source) = new_source {
-            self.session = Session::start(source, state.symbols.subscribe());
-            self.holdings = None;
-            self.latest = None; // 다른 제공자의 가격을 이어 쓰지 않는다
-            self.connection = ConnectionState::Connecting;
-        }
-        if reset {
-            self.session.restart_facts(symbol.clone());
-            self.mood = Mood::Calm;
-            self.mood_known = false;
-            self.dream.reset();
-        }
-        self.latest.take_if(|q| q.symbol != symbol);
+        self.links
+            .retain(|name, _| settings.pets.iter().any(|p| p.quote_provider == *name));
+        self.tracks
+            .retain(|id, _| settings.pets.iter().any(|p| p.id == *id));
 
-        if let Some(problem) = self.session.problem.get() {
-            self.connection = ConnectionState::ActionRequired;
-            if !std::mem::replace(&mut self.session.problem_shown, true) {
-                state.lock().notify(Bubble::text(problem), 10);
+        for pet in &settings.pets {
+            let name = &pet.quote_provider;
+            if self.links.contains_key(name) {
+                continue;
+            }
+            let source =
+                source::select(name, settings.ui.open_sessions, &state.mock, toss.as_ref());
+            let link = Link::start(source, symbols_of(&settings, name));
+            self.links.insert(name.clone(), link);
+        }
+        for (name, link) in &mut self.links {
+            link.subscribe(symbols_of(&settings, name));
+            update_holdings(link, name, &settings, state);
+            while let Ok(event) = link.events.try_recv() {
+                on_event(link, name, &mut self.split, state, event);
+            }
+        }
+        for pet in &settings.pets {
+            let Some(link) = self.links.get_mut(&pet.quote_provider) else {
+                continue;
+            };
+            let track = self
+                .tracks
+                .entry(pet.id.clone())
+                .or_insert_with(|| Track::new(&pet.quote_provider));
+            if track.provider != pet.quote_provider {
+                *track = Track::new(&pet.quote_provider);
+            }
+            if resets.get(&pet.id) == Some(&true) || track.facts.is_none() {
+                track.facts = Some(link.watch_facts(pet.symbol()));
+                track.mood = Mood::Calm;
+                track.mood_known = false;
+                track.dream.reset();
+            }
+            track.evaluate(state, &settings, pet, link);
+        }
+    }
+}
+
+/// 이 제공자에서 받을 종목. 여러 캐릭터가 같은 종목을 써도 한 번만 넣는다.
+fn symbols_of(settings: &Settings, provider: &str) -> Vec<Symbol> {
+    let mut out: Vec<Symbol> = Vec::new();
+    for pet in settings
+        .pets
+        .iter()
+        .filter(|p| p.quote_provider == provider)
+    {
+        let symbol = pet.symbol();
+        if !out.contains(&symbol) {
+            out.push(symbol);
+        }
+    }
+    out
+}
+
+/// 이 제공자의 평단가를 쓰는 캐릭터가 있을 때만 조회한다.
+fn update_holdings(link: &mut Link, provider: &str, settings: &Settings, state: &AppState) {
+    let mut pets = settings.pets.iter();
+    let wanted = settings.dream.basis == DreamBasis::Average
+        || pets.any(|p| p.quote_provider == provider && p.basis.mode == BasisMode::Average);
+    if !wanted {
+        link.holdings = None;
+    } else if link.holdings.is_none() {
+        let provider = link.source.holdings.clone();
+        link.holdings =
+            provider.map(|p| HoldingsWatch::start(p, state.refresh_holdings.subscribe()));
+    }
+}
+
+fn on_event(
+    link: &mut Link,
+    provider: &str,
+    split: &mut SplitWatch,
+    state: &AppState,
+    event: ProviderEvent,
+) {
+    match event {
+        ProviderEvent::Quote(quote) => {
+            // 시각이 더 최신인 값만 반영한다.
+            let old = link.latest.get(&quote.symbol);
+            if old.is_some_and(|old| old.at > quote.at) {
+                return;
+            }
+            if !link.source.is_mock && split.check(&quote) {
+                let text = "액면분할이나 병합이 있었는지 확인하고 시작가를 수정하세요";
+                notify(state, provider, &quote.symbol, text);
+            }
+            link.latest.insert(quote.symbol.clone(), quote);
+        }
+        ProviderEvent::State(connection) => link.connection = connection,
+        ProviderEvent::Rejected(symbol) => {
+            let text = format!("종목 코드를 확인하세요: {}", symbol.code);
+            notify(state, provider, &symbol, &text);
+        }
+    }
+}
+
+impl Track {
+    fn evaluate(
+        &mut self,
+        state: &AppState,
+        settings: &Settings,
+        pet: &PetConfig,
+        link: &mut Link,
+    ) {
+        let symbol = pet.symbol();
+        let mut notices: Vec<String> = Vec::new();
+        if let Some(problem) = link.problem.get() {
+            link.connection = ConnectionState::ActionRequired;
+            if !std::mem::replace(&mut link.problem_shown, true) {
+                notices.push(problem.clone());
             }
         }
 
         let use_average = pet.basis.mode == BasisMode::Average;
-        let checked = self.check_average(state, &settings, &symbol);
+        let checked = link
+            .holdings
+            .as_ref()
+            .map(|watch| watch.checked.borrow().clone())
+            .unwrap_or_default();
+        let average = checked.average(&symbol);
+        if self.average != average {
+            self.dream.reset();
+            if use_average && average == Average::NotHeld {
+                notices.push("보유하지 않은 종목이라 시작가를 기준으로 합니다".into());
+            }
+            self.average = average;
+        }
+        if link.holdings_error != checked.error {
+            if self.average == Average::Unknown {
+                notices.extend(checked.error.clone());
+            }
+            link.holdings_error = checked.error.clone();
+        }
         let start = (pet.basis.start_price, pet.basis.currency.as_str());
-        let basis = basis::choose(use_average, start, &checked.average);
+        let basis = basis::choose(use_average, start, &self.average);
 
-        let facts = self.session.facts.borrow().clone();
+        let facts = self.facts.as_ref().map(|(facts, _)| facts.borrow().clone());
+        let facts = facts.unwrap_or_default();
         // 조회에 실패하면 직전 판단을 유지한다.
         self.open = facts.open.unwrap_or(self.open);
         if self.open {
             self.dream.reset();
         } else if self.dream.get().is_none() {
             if let Some(closes) = &facts.closes {
-                let average = match &checked.average {
+                let average = match &self.average {
                     Average::Held { price, currency } if currency == pet.market.currency() => {
                         Some(*price)
                     }
@@ -292,97 +427,60 @@ impl Engine {
             }
         }
 
-        let change = self
-            .latest
-            .as_ref()
+        let quote = link.latest.get(&symbol);
+        let change = quote
             .zip(basis)
             .map(|(q, b)| quote_change(q, b.price, b.currency));
         let before = self.mood;
         if let Some(Ok(change)) = change {
             self.mood = settings.mood.next(self.mood, change);
         }
-        let basis = basis_line(&settings, basis, &checked);
-        let info = self.info(&settings, facts.name.as_deref(), basis, change);
+        let basis = basis_line(settings, basis, &checked);
+        let info = self.info(settings, pet, link, facts.name.as_deref(), basis, change);
 
         let mut inner = state.lock();
-        if inner.reset {
+        let Some(target) = inner.pet(&pet.id) else {
+            return;
+        };
+        for text in notices {
+            target.notify(Bubble::text(text), 10);
+        }
+        if target.reset {
             return; // 계산하는 동안 설정이 바뀌었다. 다음 차례에 다시 계산한다.
         }
         if let Some(Ok(change)) = change {
             let changed = self.mood_known && self.mood != before;
-            if changed && self.open && inner.preview.is_none() {
-                announce(&mut inner, before, self.mood, change);
+            if changed && self.open && target.preview.is_none() {
+                target.announce(announcement(settings, before, self.mood, change));
             }
             self.mood_known = true;
         }
-        inner.status = Status {
+        target.status = Status {
             mood: self.mood,
             dream: self.dream.get().map_or(Dream::Plain, |d| d.dream),
             asleep: !self.open,
             confused: matches!(
-                self.connection,
+                link.connection,
                 ConnectionState::Reconnecting | ConnectionState::ActionRequired
             ),
             info,
-            price: self.latest.as_ref().map(|q| (symbol, q.price)),
+            price: quote.map(|q| (symbol, q.price)),
         };
-    }
-
-    /// 필요할 때만 평단가를 조회하고, 지금까지 아는 값을 돌려준다.
-    fn check_average(&mut self, state: &AppState, settings: &Settings, symbol: &Symbol) -> Checked {
-        let mode = settings.active().map(|(pet, _)| pet.basis.mode);
-        let basis_uses = mode == Some(BasisMode::Average);
-        let wanted = basis_uses || settings.dream.basis == DreamBasis::Average;
-        self.holdings
-            .take_if(|watch| !wanted || watch.symbol != *symbol);
-        if wanted && self.holdings.is_none() {
-            let refresh = state.refresh_holdings.clone();
-            self.holdings = self
-                .session
-                .source
-                .holdings
-                .clone()
-                .map(|provider| HoldingsWatch::start(provider, symbol.clone(), refresh));
-        }
-        let checked = self
-            .holdings
-            .as_ref()
-            .map(|watch| watch.checked.borrow().clone())
-            .unwrap_or_default();
-        if self.average != checked.average {
-            self.average = checked.average.clone();
-            self.dream.reset();
-        }
-        let notice = match &checked.average {
-            Average::NotHeld if basis_uses => {
-                Some("보유하지 않은 종목이라 시작가를 기준으로 합니다".into())
-            }
-            Average::Unknown => checked.error.clone(),
-            _ => None,
-        };
-        if notice != self.average_notice {
-            if let Some(text) = &notice {
-                state.lock().notify(Bubble::text(text), 10);
-            }
-            self.average_notice = notice;
-        }
-        checked
     }
 
     /// 마우스를 올렸을 때 보여 줄 내용 (설계서 8장 "조작").
     fn info(
         &self,
         settings: &Settings,
+        pet: &PetConfig,
+        link: &Link,
         name: Option<&str>,
         basis: Option<String>,
         change: Option<Result<Decimal, &str>>,
     ) -> Bubble {
-        let Some((pet, _)) = settings.active() else {
-            return Bubble::default();
-        };
         let title = name.map_or(pet.symbol.clone(), |n| format!("{n} {}", pet.symbol));
-        let mut lines = vec![format!("{title} ({})", self.session.source.label)];
-        lines.extend(self.session.problem.get().cloned());
+        let mut lines = vec![format!("{title} ({})", link.source.label)];
+        lines.extend(link.problem.get().cloned());
         if !self.open {
             lines.push(match self.dream.get() {
                 Some(d) => {
@@ -392,7 +490,7 @@ impl Engine {
                 None => Dream::Plain.label().into(),
             });
         }
-        let Some(quote) = &self.latest else {
+        let Some(quote) = link.latest.get(&pet.symbol()) else {
             lines.push("시세를 기다리는 중".into());
             return Bubble {
                 lines,
@@ -406,7 +504,7 @@ impl Engine {
             ));
         }
         lines.extend(basis);
-        let delayed = if self.connection == ConnectionState::Live {
+        let delayed = if link.connection == ConnectionState::Live {
             ""
         } else {
             " · 지연됨"
@@ -462,13 +560,12 @@ fn basis_line(settings: &Settings, basis: Option<Basis>, checked: &Checked) -> O
 }
 
 /// "건강 → 즐거움 (+5.1%)"을 3초간 보여 준다.
-fn announce(inner: &mut Inner, before: Mood, after: Mood, change: Decimal) {
-    let bubble = Bubble {
+fn announcement(settings: &Settings, before: Mood, after: Mood, change: Decimal) -> Bubble {
+    Bubble {
         lines: vec![format!("{} → {}", before.label(), after.label())],
         percent: Some(format::percent(change)),
-        color: Some(color(inner.settings.ui.color_scheme, change)),
-    };
-    inner.notify(bubble, 3);
+        color: Some(color(settings.ui.color_scheme, change)),
+    }
 }
 
 fn color(scheme: ColorScheme, change: Decimal) -> &'static str {
@@ -487,96 +584,163 @@ mod tests {
     use super::*;
     use crate::images::Dirs;
     use crate::settings::test_dir;
+    use crate::state::{Images, Preview};
     use stockpet_core::behavior::Behavior;
+    use stockpet_core::quote::Market;
     use stockpet_providers::mock::Scenario;
 
-    /// 시세 → 기분, 장 마감 → 꿈까지 한 번에 확인한다.
-    #[test]
-    fn quotes_become_moods_and_dreams() {
-        let dir = test_dir("engine");
+    fn start(name: &str) -> (std::path::PathBuf, AppState, Engine) {
+        let dir = test_dir(name);
         let dirs = Dirs {
             home: dir.clone(),
             settings: dir.clone(),
         };
         let state = AppState::load(dirs, None);
-        let mut engine = Engine::new(&state);
-        engine.connection = ConnectionState::Live;
-        let quote = |price: i64, secs: i64| {
-            ProviderEvent::Quote(Quote {
-                symbol: Settings::default().pets[0].symbol(),
-                price: Decimal::from(price),
-                currency: "KRW".into(),
-                at: chrono::DateTime::from_timestamp(secs, 0).unwrap(),
-            })
-        };
+        let engine = Engine::new(&state);
+        (dir, state, engine)
+    }
+
+    /// 조회는 다른 작업이 하므로 `done`이 참이 될 때까지 계산을 되풀이한다.
+    fn evaluate_until(engine: &mut Engine, state: &AppState, done: impl Fn(&Status) -> bool) {
+        for _ in 0..100 {
+            engine.evaluate(state);
+            if done(&state.lock().pets[0].status) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("상태가 바뀌지 않음: {:?}", state.lock().pets[0].status.info);
+    }
+
+    /// 모의 시세 대신 시험이 정한 시세만 받게 한다.
+    fn take_over(engine: &mut Engine) -> mpsc::Sender<ProviderEvent> {
+        let (tx, rx) = mpsc::channel(16);
+        let link = engine.links.get_mut("mock").unwrap();
+        link.events = rx;
+        link.latest.clear();
+        link.connection = ConnectionState::Live;
+        tx
+    }
+
+    fn quote(symbol: Symbol, price: i64, secs: i64) -> ProviderEvent {
+        ProviderEvent::Quote(Quote {
+            currency: symbol.market.currency().into(),
+            symbol,
+            price: Decimal::from(price),
+            at: chrono::DateTime::from_timestamp(secs, 0).unwrap(),
+        })
+    }
+
+    /// 시세 → 기분, 장 마감 → 꿈까지 한 번에 확인한다.
+    #[test]
+    fn quotes_become_moods_and_dreams() {
+        let (dir, state, mut engine) = start("engine");
+        let samsung = Settings::default().pets[0].symbol();
         let now = std::time::Instant::now();
-
-        engine.on_event(&state, quote(71_000, 10));
         engine.evaluate(&state);
-        assert_eq!(state.lock().status.mood, Mood::Healthy);
-        assert!(
-            state.lock().bubble(false, now).is_none(),
-            "첫 기분은 알리지 않음"
-        );
+        let tx = take_over(&mut engine);
+        engine.tracks.clear();
 
-        engine.on_event(&state, quote(50_000, 9)); // 늦게 도착한 옛 시세
-        engine.on_event(&state, quote(73_570, 11));
+        tx.try_send(quote(samsung.clone(), 71_000, 10)).unwrap();
+        engine.evaluate(&state);
+        assert_eq!(state.lock().pets[0].status.mood, Mood::Healthy);
+        let first = state.lock().bubble(None, &[], now);
+        assert!(first.is_none(), "첫 기분은 알리지 않음");
+
+        tx.try_send(quote(samsung.clone(), 50_000, 9)).unwrap(); // 늦게 도착한 옛 시세
+        engine.evaluate(&state);
+        assert_eq!(state.lock().pets[0].status.mood, Mood::Healthy);
+        tx.try_send(quote(samsung, 73_570, 11)).unwrap();
         engine.evaluate(&state);
         {
-            let inner = state.lock();
-            assert_eq!(inner.status.mood, Mood::Joy);
-            let bubble = inner.bubble(false, now).unwrap();
+            let mut inner = state.lock();
+            assert_eq!(inner.pets[0].status.mood, Mood::Joy);
+            let (id, bubble) = inner.bubble(None, &[], now).unwrap();
+            assert_eq!(id, "pet-1");
             assert_eq!(bubble.lines, ["건강 → 즐거움"]);
             assert_eq!(bubble.percent.as_deref(), Some("+5.1%"));
             assert_eq!(bubble.color, Some("red"));
         }
 
         state.mock.set_scenario(Scenario::ClosedNightmare);
-        state.lock().reset = true;
-        // 장 정보는 다른 작업이 조회하므로 도착할 때까지 기다린다.
-        for _ in 0..100 {
-            engine.evaluate(&state);
-            if state.lock().status.dream == Dream::Nightmare {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        state.lock().pets[0].reset = true;
+        evaluate_until(&mut engine, &state, |s| s.dream == Dream::Nightmare);
         let mut inner = state.lock();
-        assert!(inner.status.asleep);
-        assert_eq!(inner.status.dream, Dream::Nightmare);
-        assert_eq!(inner.status.info.lines[1], "악몽 (직전 장 -3.1%)");
-
-        inner.preview = Some(crate::state::Preview::Pose(Behavior::Drag));
-        assert_eq!(inner.view().behavior, Behavior::Drag);
+        let pet = &mut inner.pets[0];
+        assert!(pet.status.asleep);
+        assert_eq!(pet.status.info.lines[1], "악몽 (직전 장 -3.1%)");
+        pet.preview = Some(Preview::Pose(Behavior::Drag));
+        assert_eq!(pet.view().behavior, Behavior::Drag);
 
         // 평단가 기준으로 바꾸면 조회한 뒤 꿈의 기준도 평단가로 바뀐다.
+        pet.reset = true;
         inner.settings.pets[0].basis.mode = BasisMode::Average;
-        inner.reset = true;
         drop(inner);
-        for _ in 0..100 {
-            engine.evaluate(&state);
-            let lines = state.lock().status.info.lines.clone();
-            if lines[1].contains("평단가 대비") && lines[3].starts_with("평단가 70,000") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut inner = state.lock();
-        let lines = &inner.status.info.lines;
-        assert_eq!(lines[1], "악몽 (평단가 대비 -3.1%)");
-        assert!(lines[3].starts_with("평단가 70,000"), "{lines:?}");
+        evaluate_until(&mut engine, &state, |s| {
+            let lines = &s.info.lines;
+            lines[1] == "악몽 (평단가 대비 -3.1%)" && lines[3].starts_with("평단가 70,000")
+        });
 
         // 키 없이 토스로 바꾸면 모의 가격을 버리고 안내한다.
-        inner.settings.pets[0].quote_provider = "toss".into();
-        state.restart_source(&mut inner);
-        drop(inner);
+        state.lock().settings.pets[0].quote_provider = "toss".into();
         engine.evaluate(&state);
         let inner = state.lock();
-        assert!(inner.status.price.is_none());
-        assert!(inner.status.confused);
-        assert_eq!(inner.status.info.lines[0], "005930 (토스증권)");
-        assert!(inner.status.info.lines[1].contains("키를 연결하세요"));
+        let status = &inner.pets[0].status;
+        assert!(status.price.is_none());
+        assert!(status.confused);
+        assert_eq!(status.info.lines[0], "005930 (토스증권)");
+        assert!(status.info.lines[1].contains("키를 연결하세요"));
         drop(inner);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 캐릭터마다 자기 종목으로 기분을 정하고, 알림은 말풍선 하나로 차례대로 보여 준다.
+    #[test]
+    fn each_pet_follows_its_own_symbol() {
+        let (dir, state, mut engine) = start("pets");
+        let mut settings = Settings::default();
+        let mut apple = settings.pets[0].clone();
+        apple.id = "pet-2".into();
+        apple.market = Market::Us;
+        apple.symbol = "AAPL".into();
+        apple.basis.start_price = Decimal::from(200);
+        apple.basis.currency = "USD".into();
+        settings.pets.push(apple);
+        settings.validate().unwrap();
+        state.mock.set_symbols(&settings.mock_symbols());
+        state.lock().apply(settings.clone(), &Images::new());
+        let symbols: Vec<Symbol> = settings.pets.iter().map(PetConfig::symbol).collect();
+
+        engine.evaluate(&state);
+        assert_eq!(engine.links.len(), 1, "같은 제공자는 연결 하나를 함께 쓴다");
+        let tx = take_over(&mut engine);
+        engine.tracks.clear();
+        for (at, prices) in [(1, [70_000, 200]), (2, [80_000, 170])] {
+            for (symbol, price) in symbols.iter().zip(prices) {
+                tx.try_send(quote(symbol.clone(), price, at)).unwrap();
+            }
+            engine.evaluate(&state);
+        }
+        let mut inner = state.lock();
+        let moods: Vec<Mood> = inner.pets.iter().map(|p| p.status.mood).collect();
+        assert_eq!(moods, [Mood::Frenzy, Mood::Patient]);
+
+        let now = std::time::Instant::now();
+        let who = |b: Option<(String, Bubble)>| b.map(|(id, _)| id);
+        let later = now + Duration::from_secs(4);
+        assert_eq!(who(inner.bubble(None, &["pet-1"], now)).unwrap(), "pet-2");
+        assert_eq!(who(inner.bubble(Some("pet-1"), &[], now)).unwrap(), "pet-1");
+        assert_eq!(who(inner.bubble(None, &[], later)), None, "3초 뒤에 끝난다");
+
+        // 하나를 없애도 남은 캐릭터는 그대로 이어진다.
+        settings.pets.remove(0);
+        inner.apply(settings, &Images::new());
+        assert_eq!(inner.pets.len(), 1);
+        assert_eq!(inner.pets[0].status.mood, Mood::Patient);
+        assert!(!inner.pets[0].reset);
+        drop(inner);
+        engine.evaluate(&state);
+        assert_eq!(engine.tracks.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
