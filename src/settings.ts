@@ -18,11 +18,12 @@ interface Settings {
     market: string;
     symbol: string;
     character: string;
+    quoteProvider: string;
     basis: { startPrice: string; currency: string };
   }[];
   dream: { basis: string };
   characters: Record<string, Character>;
-  ui: { colorScheme: string; hidePrices: boolean; placement: string };
+  ui: { colorScheme: string; hidePrices: boolean; openSessions: string; placement: string };
 }
 interface Report {
   key: string;
@@ -115,12 +116,14 @@ function addRow(group: Group, name: string, label: string, clip?: Clip) {
 function fill() {
   const pet = settings.pets[0];
   const character = settings.characters[pet.character];
+  $("quoteProvider").value = pet.quoteProvider;
   $("market").value = pet.market;
   $("symbol").value = pet.symbol;
   $("startPrice").value = pet.basis.startPrice;
   $("basePath").value = character.basePath;
   $("displaySize").value = String(character.displaySize);
   $("dreamBasis").value = settings.dream.basis;
+  $("openSessions").value = settings.ui.openSessions;
   $("colorScheme").value = settings.ui.colorScheme;
   $("placement").value = settings.ui.placement;
   $("hidePrices").checked = settings.ui.hidePrices;
@@ -153,12 +156,14 @@ function readCharacter(): Character {
 function readForm(): Settings {
   const next = structuredClone(settings);
   const pet = next.pets[0];
+  pet.quoteProvider = $("quoteProvider").value;
   pet.market = $("market").value;
   pet.symbol = $("symbol").value.trim().toUpperCase();
   pet.basis.startPrice = $("startPrice").value.trim();
   pet.basis.currency = pet.market === "kr" ? "KRW" : "USD";
   next.characters[pet.character] = readCharacter();
   next.dream.basis = $("dreamBasis").value;
+  next.ui.openSessions = $("openSessions").value;
   next.ui.colorScheme = $("colorScheme").value;
   next.ui.placement = $("placement").value;
   next.ui.hidePrices = $("hidePrices").checked;
@@ -177,11 +182,50 @@ async function inspect() {
   }
 }
 
+/** 키가 등록돼 있는지만 표시한다. 저장된 키는 받아 올 수 없다. */
+async function showToss() {
+  const connected = await invoke<boolean>("toss_connected");
+  $("tossStatus").textContent = connected ? "키 등록됨" : "연결 안 됨";
+  $<HTMLButtonElement>("tossTest").disabled = !connected;
+  $<HTMLButtonElement>("tossDisconnect").disabled = !connected;
+}
+
+$("tossConnect").addEventListener("click", () =>
+  void run(async () => {
+    say("토스증권에 연결하는 중...");
+    const keys = { clientId: $("tossId").value, clientSecret: $("tossSecret").value };
+    const result = await invoke<string>("connect_toss", keys);
+    $("tossId").value = $("tossSecret").value = "";
+    await showToss();
+    const hint = $("quoteProvider").value === "toss" ? "" : ". 시세 제공자를 토스증권으로 바꾸고 저장하세요";
+    say(result + hint);
+  }),
+);
+$("tossTest").addEventListener("click", () =>
+  void run(async () => {
+    say("연결을 시험하는 중...");
+    say(await invoke<string>("test_toss"));
+  }),
+);
+$("tossDisconnect").addEventListener("click", () =>
+  void run(async () => {
+    try {
+      await invoke("disconnect_toss");
+    } finally {
+      await showToss();
+    }
+    say("저장된 키를 지웠습니다");
+  }),
+);
 $("pickBase").addEventListener("click", () => void run(() => pick($("basePath"), true)));
 $("inspect").addEventListener("click", () => void run(inspect));
 $("fillPrice").addEventListener("click", () =>
   void run(async () => {
-    const query = { market: $("market").value, symbol: $("symbol").value.trim().toUpperCase() };
+    const query = {
+      provider: $("quoteProvider").value,
+      market: $("market").value,
+      symbol: $("symbol").value.trim().toUpperCase(),
+    };
     $("startPrice").value = await invoke<string>("current_price", query);
   }),
 );
@@ -200,5 +244,6 @@ $<HTMLFormElement>("form").addEventListener("submit", (e) => {
 await run(async () => {
   settings = await invoke<Settings>("get_settings");
   fill();
+  await showToss();
   await inspect();
 });
