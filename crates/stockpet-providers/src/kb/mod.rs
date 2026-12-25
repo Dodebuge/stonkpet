@@ -1,10 +1,11 @@
-//! KB증권 Open API 제공자 (설계서 9.2). 국내주식의 시세와 평단가만 조회한다.
+//! KB증권 Open API 제공자 (설계서 9.2). 국내와 미국 주식의 시세와 평단가만 조회한다.
 //!
 //! - [`client`]: 토큰과 REST 호출. 부를 수 있는 주소는 `Endpoint` 열거형이 전부다.
 //! - [`hours`]: 장 운영 시간
 //!
 //! 공개된 실시간 API가 없어 현재가를 몇 초마다 조회한다. 공식 명세(API문서, 오류코드)는
 //! 2026-12-25에 `https://openapi.kbsec.com`에서 확인했다. 호출 한도는 API마다 5초에 200번이다.
+//! 미국 시세는 최대 15분 늦다.
 
 mod client;
 mod hours;
@@ -20,7 +21,7 @@ use crate::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use client::Exchange;
-use hours::Hours;
+use hours::{local, settle, Hours};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,8 +30,6 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, Instant};
 use tokio_util::sync::CancellationToken;
 
-/// 장이 끝난 뒤 마감 단일가까지 받으려고 조회를 이어 가는 시간.
-const AFTER_CLOSE: Duration = Duration::from_secs(60);
 /// 거절된 종목을 다시 확인하는 간격.
 const RECHECK: Duration = Duration::from_secs(60);
 
@@ -55,7 +54,7 @@ impl KbProvider {
         }
     }
 
-    /// 장중에는 `poll`마다, 장이 닫혀 있으면 종목마다 한 번만 조회한다. 사용자가 조치해야
+    /// 장중과 마감 직후([`settle`])에는 `poll`마다, 장이 닫혀 있으면 종목마다 한 번만 조회한다. 사용자가 조치해야
     /// 하는 오류만 `Err`로 돌려준다.
     async fn poll(
         &self,
@@ -68,19 +67,24 @@ impl KbProvider {
             Sessions::All => Exchange::All,
         };
         let mut failures = 0;
-        let mut last_open: Option<Instant> = None;
+        let mut last_open: HashMap<Market, Instant> = HashMap::new();
         let mut seen: HashSet<Symbol> = HashSet::new();
         let mut rejected: HashMap<Symbol, Instant> = HashMap::new();
         loop {
             let wanted = symbols.borrow_and_update().clone();
             seen.retain(|s| wanted.contains(s));
             rejected.retain(|s, _| wanted.contains(s));
-            if self.hours.is_open(Utc::now()).await {
-                last_open = Some(Instant::now());
+            for market in [Market::Kr, Market::Us] {
+                let used = wanted.iter().any(|s| s.market == market);
+                if used && self.hours.is_open(market, Utc::now()).await {
+                    last_open.insert(market, Instant::now());
+                }
             }
-            let active = last_open.is_some_and(|at| at.elapsed() < AFTER_CLOSE);
             let mut wait = self.poll;
             for symbol in wanted {
+                let active = last_open
+                    .get(&symbol.market)
+                    .is_some_and(|at| at.elapsed() < settle(symbol.market));
                 let recheck = rejected
                     .get(&symbol)
                     .is_none_or(|at| at.elapsed() >= RECHECK);
@@ -128,7 +132,7 @@ impl KbProvider {
 #[async_trait]
 impl QuoteProvider for KbProvider {
     fn supported_markets(&self) -> &[Market] {
-        &[Market::Kr]
+        &[Market::Kr, Market::Us]
     }
 
     async fn run(
@@ -157,8 +161,8 @@ impl QuoteProvider for KbProvider {
 
 #[async_trait]
 impl HoldingsProvider for KbProvider {
-    async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
-        self.client.average_costs().await
+    async fn average_costs(&self, market: Market) -> Result<Vec<AverageCost>, ProviderError> {
+        self.client.average_costs(market).await
     }
 }
 
@@ -170,8 +174,10 @@ impl DailyCloseProvider for KbProvider {
         count: usize,
     ) -> Result<Vec<DailyClose>, ProviderError> {
         // 진행 중인 거래일과 거래가 없던 날을 뺄 수 있도록 여유 있게 받는다.
-        let closes = self.client.closes(symbol, count + 5).await?;
-        let mut closes = self.hours.finished(closes, Utc::now())?;
+        let now = Utc::now();
+        let today = local(symbol.market, now).date();
+        let closes = self.client.closes(symbol, today, count + 5).await?;
+        let mut closes = self.hours.finished(symbol.market, closes, now)?;
         closes.truncate(count);
         Ok(closes)
     }
@@ -179,8 +185,8 @@ impl DailyCloseProvider for KbProvider {
 
 #[async_trait]
 impl MarketCalendar for KbProvider {
-    async fn is_open(&self, _market: Market, now: DateTime<Utc>) -> Result<bool, ProviderError> {
-        Ok(self.hours.is_open(now).await)
+    async fn is_open(&self, market: Market, now: DateTime<Utc>) -> Result<bool, ProviderError> {
+        Ok(self.hours.is_open(market, now).await)
     }
 }
 

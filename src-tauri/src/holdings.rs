@@ -1,6 +1,6 @@
 //! 평단가를 5분마다 조회한다 (설계서 3.2).
 //!
-//! 한 번에 보유 종목 전체를 받으므로 같은 증권사를 쓰는 캐릭터가 결과를 함께 쓴다.
+//! 한 번에 한 시장의 보유 종목 전체를 받으므로 증권사와 시장이 같은 캐릭터가 결과를 함께 쓴다.
 //! 시세와 따로 실행하므로 여기서 생긴 문제는 시세를 멈추지 않는다. 조회에 실패하면
 //! 마지막으로 성공한 값을 남겨 둔다.
 
@@ -8,7 +8,7 @@ use crate::source::{guide, no_key, Source};
 use chrono::{DateTime, Utc};
 use std::time::Duration;
 use stockpet_core::basis::Average;
-use stockpet_core::quote::{AverageCost, Symbol};
+use stockpet_core::quote::{AverageCost, Market, Symbol};
 use stockpet_providers::{HoldingsProvider, ProviderError};
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -40,7 +40,7 @@ impl Checked {
     }
 }
 
-/// 증권사 하나의 평단가 조회. 버리면 멈춘다.
+/// 증권사 하나의 한 시장 평단가 조회. 버리면 멈춘다.
 pub struct HoldingsWatch {
     pub checked: watch::Receiver<Checked>,
     _stop: DropGuard,
@@ -48,7 +48,7 @@ pub struct HoldingsWatch {
 
 impl HoldingsWatch {
     /// `refresh`가 바뀌면 기다리지 않고 바로 다시 조회한다. 키가 없으면 안내만 남긴다.
-    pub fn start(source: Source, refresh: watch::Receiver<()>) -> Self {
+    pub fn start(source: Source, market: Market, refresh: watch::Receiver<()>) -> Self {
         let (tx, checked) = watch::channel(Checked::default());
         let stop = CancellationToken::new();
         let token = stop.clone();
@@ -56,7 +56,7 @@ impl HoldingsWatch {
             tauri::async_runtime::spawn(async move {
                 tokio::select! {
                     () = token.cancelled() => {}
-                    () = poll(source.label, &*provider, refresh, &tx) => {}
+                    () = poll(source.label, &*provider, market, refresh, &tx) => {}
                 }
             });
         } else {
@@ -72,11 +72,12 @@ impl HoldingsWatch {
 async fn poll(
     label: &str,
     provider: &dyn HoldingsProvider,
+    market: Market,
     mut refresh: watch::Receiver<()>,
     out: &watch::Sender<Checked>,
 ) {
     loop {
-        let result = provider.average_costs().await;
+        let result = provider.average_costs(market).await;
         // 사용자가 조치해야 하는 문제는 "지금 새로고침"이나 다시 연결할 때까지 재시도하지 않는다.
         let wait = match &result {
             Ok(_) => Some(REFRESH),
@@ -119,14 +120,13 @@ mod tests {
     use async_trait::async_trait;
     use rust_decimal::Decimal;
     use std::sync::Mutex;
-    use stockpet_core::quote::Market;
 
     /// 정해 둔 결과를 차례로 돌려준다.
     struct Script(Mutex<Vec<Result<Vec<AverageCost>, ProviderError>>>);
 
     #[async_trait]
     impl HoldingsProvider for Script {
-        async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
+        async fn average_costs(&self, _market: Market) -> Result<Vec<AverageCost>, ProviderError> {
             self.0.lock().unwrap().remove(0)
         }
     }
@@ -163,7 +163,7 @@ mod tests {
             seen
         };
         let seen = tokio::select! {
-            () = poll("모의 시세", &script, refresh.subscribe(), &tx) => unreachable!(),
+            () = poll("모의 시세", &script, Market::Kr, refresh.subscribe(), &tx) => unreachable!(),
             seen = check => seen,
         };
         let held = Average::Held {

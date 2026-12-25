@@ -49,8 +49,9 @@ pub trait QuoteProvider: Send + Sync {
 
 #[async_trait]
 pub trait HoldingsProvider: Send + Sync {
-    /// 조회 실패는 `Err`, 미보유는 결과 목록에 없는 것으로 구분한다.
-    async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError>;
+    /// 이 시장의 보유 종목. 다른 시장의 종목이 섞여 있을 수 있다. 조회 실패는 `Err`, 미보유는
+    /// 결과 목록에 없는 것으로 구분한다.
+    async fn average_costs(&self, market: Market) -> Result<Vec<AverageCost>, ProviderError>;
 }
 
 #[async_trait]

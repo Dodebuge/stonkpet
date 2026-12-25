@@ -194,7 +194,7 @@ impl QuoteProvider for MockProvider {
 #[async_trait]
 impl HoldingsProvider for MockProvider {
     /// 기준 가격을 평단가로 돌려준다.
-    async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
+    async fn average_costs(&self, _market: Market) -> Result<Vec<AverageCost>, ProviderError> {
         let cost = |(symbol, base): &(Symbol, Decimal)| AverageCost {
             symbol: symbol.clone(),
             average_price: *base,
@@ -281,7 +281,7 @@ mod tests {
             let mock = MockProvider::new(scenario, &[(symbol(), Decimal::from(70_000))]);
             assert!(!mock.is_open(Market::Kr, Utc::now()).await.unwrap());
             let closes = mock.recent_closes(&symbol(), 2).await.unwrap();
-            let average = mock.average_costs().await.unwrap()[0].average_price;
+            let average = mock.average_costs(Market::Kr).await.unwrap()[0].average_price;
             for basis in [DreamBasis::Auto, DreamBasis::Average] {
                 let got = resolve(basis, false, &closes, Some(average), Decimal::new(5, 1));
                 assert_eq!(got.unwrap().dream, dream);
