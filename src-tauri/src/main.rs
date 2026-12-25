@@ -5,6 +5,7 @@
 //! - [`state`]: 스레드와 창이 함께 쓰는 상태
 //! - [`source`]: 시세 제공자 선택과 오류 안내
 //! - [`engine`]: 시세 → 기분, 꿈
+//! - [`holdings`]: 평단가 주기적 조회
 //! - [`split`]: 액면분할 의심 알림
 //! - [`vault`]: OS 보안 저장소에 증권사 키 보관
 //! - [`motion_loop`]: 창 이동, 클릭 통과, 말풍선 위치
@@ -14,6 +15,7 @@
 
 mod commands;
 mod engine;
+mod holdings;
 mod images;
 mod menu;
 mod motion_loop;
@@ -57,6 +59,8 @@ fn main() {
             commands::connect_toss,
             commands::test_toss,
             commands::disconnect_toss,
+            commands::toss_accounts,
+            commands::select_toss_account,
         ])
         .on_window_event(windows::on_event)
         .setup(setup)

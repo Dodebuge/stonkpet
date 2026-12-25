@@ -18,7 +18,6 @@ pub struct Source {
     pub is_mock: bool,
     /// 키가 없으면 `None`.
     pub data: Option<Arc<dyn MarketData>>,
-    /// 토스 평단가는 M4에서 추가한다.
     pub holdings: Option<Arc<dyn HoldingsProvider>>,
 }
 
@@ -42,13 +41,12 @@ pub fn select(
         OpenSessions::Regular => Sessions::Regular,
         OpenSessions::All => Sessions::All,
     };
+    let provider = toss.map(|client| Arc::new(TossProvider::new(client.clone(), sessions)));
     Source {
         label: "토스증권",
         is_mock: false,
-        data: toss.map(|client| {
-            Arc::new(TossProvider::new(client.clone(), sessions)) as Arc<dyn MarketData>
-        }),
-        holdings: None,
+        data: provider.clone().map(|p| p as Arc<dyn MarketData>),
+        holdings: provider.map(|p| p as Arc<dyn HoldingsProvider>),
     }
 }
 
@@ -63,6 +61,7 @@ pub fn guide(error: &ProviderError) -> String {
             "토스증권이 접속을 막았습니다. 토스증권 설정 > Open API에서 이 PC의 IP를 허용했는지 확인하세요"
         }
         ProviderError::RateLimited { .. } => "요청이 너무 많습니다. 잠시 뒤 다시 시도하세요",
+        ProviderError::AccountRequired => "설정의 증권사에서 평단가를 조회할 계좌를 고르세요",
         ProviderError::UnknownSymbol => "종목 코드를 확인하세요",
         ProviderError::InvalidResponse | ProviderError::NotReady => {
             "토스증권의 응답을 이해하지 못했습니다. 잠시 뒤 다시 시도하세요"

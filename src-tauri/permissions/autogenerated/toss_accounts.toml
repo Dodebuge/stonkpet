@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-toss-accounts"
+description = "Enables the toss_accounts command without any pre-configured scope."
+commands.allow = ["toss_accounts"]
+
+[[permission]]
+identifier = "deny-toss-accounts"
+description = "Denies the toss_accounts command without any pre-configured scope."
+commands.deny = ["toss_accounts"]

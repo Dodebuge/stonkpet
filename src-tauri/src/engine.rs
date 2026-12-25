@@ -6,6 +6,7 @@
 //! 장 운영 시간과 종가 조회는 오래 걸릴 수 있어 [`watch_market`]이 따로 맡는다.
 //! [`Engine::evaluate`]는 네트워크를 기다리지 않는다.
 
+use crate::holdings::{Checked, HoldingsWatch};
 use crate::settings::{BasisMode, ColorScheme, Settings};
 use crate::source::{guide, Source};
 use crate::split::SplitWatch;
@@ -14,7 +15,8 @@ use chrono::{Local, Utc};
 use rust_decimal::Decimal;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use stockpet_core::dream::{resolve, Dream, DreamKeeper};
+use stockpet_core::basis::{self, Average, Basis, Kind};
+use stockpet_core::dream::{resolve, Dream, DreamBasis, DreamKeeper};
 use stockpet_core::format;
 use stockpet_core::mood::Mood;
 use stockpet_core::quote::{quote_change, DailyClose, Quote, Symbol};
@@ -34,7 +36,6 @@ struct Facts {
     open: Option<bool>,
     /// 장이 끝난 뒤에 한 번 조회한 최근 종가.
     closes: Option<Vec<DailyClose>>,
-    average: Option<Decimal>,
     name: Option<String>,
 }
 
@@ -127,14 +128,6 @@ async fn watch_market(
             None => wait = RETRY,
         }
         if facts.open == Some(false) && facts.closes.is_none() && next_closes <= Instant::now() {
-            facts.average = match &source.holdings {
-                Some(holdings) => retryable(holdings.average_costs().await)?
-                    .into_iter()
-                    .flatten()
-                    .find(|c| c.symbol == symbol && c.currency == symbol.market.currency())
-                    .map(|c| c.average_price),
-                None => None,
-            };
             facts.closes = retryable(data.recent_closes(&symbol, 2).await)?;
             next_closes = Instant::now() + RETRY;
             out.send_replace(facts.clone());
@@ -165,6 +158,12 @@ struct Engine {
     session: Session,
     source: watch::Receiver<Source>,
     split: SplitWatch,
+    /// 평단가를 쓸 때만 조회한다.
+    holdings: Option<HoldingsWatch>,
+    /// 지난 계산에 쓴 평단가. 바뀌면 꿈을 다시 정한다.
+    average: Average,
+    /// 평단가에 관해 마지막으로 알린 문구. 같은 내용은 한 번만 알린다.
+    average_notice: Option<String>,
     mood: Mood,
     /// 처음 정한 기분은 "바뀐 것"이 아니므로 알리지 않는다.
     mood_known: bool,
@@ -195,6 +194,9 @@ impl Engine {
             session: Session::start(current, state.symbols.subscribe()),
             source,
             split: SplitWatch::load(&state.dirs.settings),
+            holdings: None,
+            average: Average::Unknown,
+            average_notice: None,
             mood: Mood::Calm,
             mood_known: false,
             latest: None,
@@ -243,6 +245,7 @@ impl Engine {
         let symbol = pet.symbol();
         if let Some(source) = new_source {
             self.session = Session::start(source, state.symbols.subscribe());
+            self.holdings = None;
             self.latest = None; // 다른 제공자의 가격을 이어 쓰지 않는다
             self.connection = ConnectionState::Connecting;
         }
@@ -261,6 +264,11 @@ impl Engine {
             }
         }
 
+        let use_average = pet.basis.mode == BasisMode::Average;
+        let checked = self.check_average(state, &settings, &symbol);
+        let start = (pet.basis.start_price, pet.basis.currency.as_str());
+        let basis = basis::choose(use_average, start, &checked.average);
+
         let facts = self.session.facts.borrow().clone();
         // 조회에 실패하면 직전 판단을 유지한다.
         self.open = facts.open.unwrap_or(self.open);
@@ -268,11 +276,17 @@ impl Engine {
             self.dream.reset();
         } else if self.dream.get().is_none() {
             if let Some(closes) = &facts.closes {
+                let average = match &checked.average {
+                    Average::Held { price, currency } if currency == pet.market.currency() => {
+                        Some(*price)
+                    }
+                    _ => None,
+                };
                 self.dream.decide(resolve(
                     settings.dream.basis,
-                    pet.basis.mode == BasisMode::Average,
+                    use_average,
                     closes,
-                    facts.average,
+                    average,
                     settings.dream.threshold,
                 ));
             }
@@ -281,12 +295,14 @@ impl Engine {
         let change = self
             .latest
             .as_ref()
-            .map(|q| quote_change(q, pet.basis.start_price, &pet.basis.currency));
+            .zip(basis)
+            .map(|(q, b)| quote_change(q, b.price, b.currency));
         let before = self.mood;
         if let Some(Ok(change)) = change {
             self.mood = settings.mood.next(self.mood, change);
         }
-        let info = self.info(&settings, facts.name.as_deref(), change);
+        let basis = basis_line(&settings, basis, &checked);
+        let info = self.info(&settings, facts.name.as_deref(), basis, change);
 
         let mut inner = state.lock();
         if inner.reset {
@@ -312,11 +328,53 @@ impl Engine {
         };
     }
 
+    /// 필요할 때만 평단가를 조회하고, 지금까지 아는 값을 돌려준다.
+    fn check_average(&mut self, state: &AppState, settings: &Settings, symbol: &Symbol) -> Checked {
+        let mode = settings.active().map(|(pet, _)| pet.basis.mode);
+        let basis_uses = mode == Some(BasisMode::Average);
+        let wanted = basis_uses || settings.dream.basis == DreamBasis::Average;
+        self.holdings
+            .take_if(|watch| !wanted || watch.symbol != *symbol);
+        if wanted && self.holdings.is_none() {
+            let refresh = state.refresh_holdings.clone();
+            self.holdings = self
+                .session
+                .source
+                .holdings
+                .clone()
+                .map(|provider| HoldingsWatch::start(provider, symbol.clone(), refresh));
+        }
+        let checked = self
+            .holdings
+            .as_ref()
+            .map(|watch| watch.checked.borrow().clone())
+            .unwrap_or_default();
+        if self.average != checked.average {
+            self.average = checked.average.clone();
+            self.dream.reset();
+        }
+        let notice = match &checked.average {
+            Average::NotHeld if basis_uses => {
+                Some("보유하지 않은 종목이라 시작가를 기준으로 합니다".into())
+            }
+            Average::Unknown => checked.error.clone(),
+            _ => None,
+        };
+        if notice != self.average_notice {
+            if let Some(text) = &notice {
+                state.lock().notify(Bubble::text(text), 10);
+            }
+            self.average_notice = notice;
+        }
+        checked
+    }
+
     /// 마우스를 올렸을 때 보여 줄 내용 (설계서 8장 "조작").
     fn info(
         &self,
         settings: &Settings,
         name: Option<&str>,
+        basis: Option<String>,
         change: Option<Result<Decimal, &str>>,
     ) -> Bubble {
         let Some((pet, _)) = settings.active() else {
@@ -342,13 +400,12 @@ impl Engine {
             };
         };
         if !settings.ui.hide_prices {
-            let basis = format::price(pet.basis.start_price, &pet.basis.currency);
             lines.push(format!(
                 "현재가 {}",
                 format::price(quote.price, &quote.currency)
             ));
-            lines.push(format!("시작가 {basis}"));
         }
+        lines.extend(basis);
         let delayed = if self.connection == ConnectionState::Live {
             ""
         } else {
@@ -373,6 +430,33 @@ impl Engine {
                 lines,
                 ..Bubble::default()
             },
+        }
+    }
+}
+
+/// 기준가와 방식. 가격을 숨기면 방식만 보여 준다.
+fn basis_line(settings: &Settings, basis: Option<Basis>, checked: &Checked) -> Option<String> {
+    let Some(basis) = basis else {
+        let reason = checked.error.clone();
+        return Some(reason.unwrap_or_else(|| "평단가를 조회하는 중".into()));
+    };
+    let price = if settings.ui.hide_prices {
+        String::new()
+    } else {
+        format!(" {}", format::price(basis.price, basis.currency))
+    };
+    match basis.kind {
+        Kind::Start => (!settings.ui.hide_prices).then(|| format!("시작가{price}")),
+        Kind::NotHeld => Some(format!("시작가{price} (미보유)")),
+        Kind::Average => {
+            let at = checked.at.map(|t| t.with_timezone(&Local).format("%H:%M"));
+            let at = at.map(|t| format!(" ({t} 조회)")).unwrap_or_default();
+            let failed = if checked.error.is_some() {
+                " · 새로 조회하지 못함"
+            } else {
+                ""
+            };
+            Some(format!("평단가{price}{at}{failed}"))
         }
     }
 }
@@ -464,6 +548,23 @@ mod tests {
 
         inner.preview = Some(crate::state::Preview::Pose(Behavior::Drag));
         assert_eq!(inner.view().behavior, Behavior::Drag);
+
+        // 평단가 기준으로 바꾸면 조회한 뒤 꿈의 기준도 평단가로 바뀐다.
+        inner.settings.pets[0].basis.mode = BasisMode::Average;
+        inner.reset = true;
+        drop(inner);
+        for _ in 0..100 {
+            engine.evaluate(&state);
+            let lines = state.lock().status.info.lines.clone();
+            if lines[1].contains("평단가 대비") && lines[3].starts_with("평단가 70,000") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut inner = state.lock();
+        let lines = &inner.status.info.lines;
+        assert_eq!(lines[1], "악몽 (평단가 대비 -3.1%)");
+        assert!(lines[3].starts_with("평단가 70,000"), "{lines:?}");
 
         // 키 없이 토스로 바꾸면 모의 가격을 버리고 안내한다.
         inner.settings.pets[0].quote_provider = "toss".into();

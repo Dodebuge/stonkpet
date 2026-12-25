@@ -12,6 +12,8 @@
     "allow-toss-connected",
     "allow-connect-toss",
     "allow-test-toss",
-    "allow-disconnect-toss"
+    "allow-disconnect-toss",
+    "allow-toss-accounts",
+    "allow-select-toss-account"
   ]
 }

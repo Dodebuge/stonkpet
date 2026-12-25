@@ -21,6 +21,8 @@ fn main() {
             "connect_toss",
             "test_toss",
             "disconnect_toss",
+            "toss_accounts",
+            "select_toss_account",
         ]),
     ))
     .expect("failed to run tauri-build");

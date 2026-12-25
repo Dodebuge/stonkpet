@@ -23,7 +23,7 @@ use stockpet_core::motion::{Env, Pet};
 use stockpet_core::quote::Symbol;
 use stockpet_providers::mock::{MockProvider, Scenario};
 use stockpet_providers::toss::{Credentials, TossClient};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 /// 말풍선에 표시할 내용. 모두 서식을 맞춘 문자열이다.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -106,6 +106,8 @@ pub struct AppState {
     /// 지금 쓰는 시세 제공자. `inner`를 잠근 채로만 바꿔 설정과 어긋나지 않게 한다.
     pub source: watch::Sender<Source>,
     pub symbols: watch::Sender<Vec<Symbol>>,
+    /// 평단가를 지금 다시 조회하게 한다.
+    pub refresh_holdings: Arc<Notify>,
     pub dirs: Dirs,
     pub settings_path: PathBuf,
     /// 쉬고 있는 이동 루프를 깨울 때 쓴다.
@@ -157,6 +159,7 @@ impl AppState {
             source: watch::Sender::new(source::select(&settings, &mock, toss.as_ref())),
             mock,
             symbols: watch::Sender::new(vec![symbol]),
+            refresh_holdings: Arc::default(),
             dirs,
             settings_path,
             motion_thread: OnceLock::new(),
