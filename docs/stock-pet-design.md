@@ -335,7 +335,7 @@ d의 기준은 `dream.basis`로 고른다.
 - PNG 폴더의 `fps` 기본값은 8이다. GIF는 `fps`가 없으면 파일에 든 재생 시간을 쓴다.
 - 저장할 때는 임시 파일에 쓴 다음 교체한다. 파일이 깨졌으면 `.bak`으로 옮기고 기본값으로 시작한 뒤 알린다.
 - `placement`는 `auto`(돌아다님) 또는 `fixed`(고정 모드, 8장)다.
-- `quoteProvider`와 `holdingsProvider`는 따로 고른다. 예: 시세는 토스, 평단가는 KB.
+- `quoteProvider`와 `holdingsProvider`는 따로 고른다. 예: 시세는 토스, 평단가는 KB. KB를 추가하기 전까지는 같은 증권사만 허용하며, `holdingsProvider`가 null이면 `quoteProvider`와 같은 곳을 쓴다.
 - API 키, 토큰, 계좌번호, 조회한 평단가는 이 파일에 저장하지 않는다.
 
 ## 6. 구조
@@ -473,6 +473,9 @@ pub enum ProviderError {
     /// 장이 막 끝나 종가가 아직 확정되지 않았다.
     #[error("not ready yet")]
     NotReady,
+    /// 사용자가 계좌를 골라야 한다.
+    #[error("account not selected")]
+    AccountRequired,
 }
 ```
 
@@ -742,7 +745,8 @@ CI는 Windows, macOS, Ubuntu에서 빌드와 자동 테스트를 돌린다. 투�
 **완료 조건:** 사용자가 자기 키로 실제 종목을 확인한다. 네트워크를 껐다 켜면 자동으로 복구된다.
 
 ### M4. 평단가와 KB증권
-- [ ] 토스 계좌 선택, 평단가 조회, 기준 전환
+- [x] 토스 계좌 선택, 평단가 조회, 기준 전환
+- [ ] 사용자 키로 실제 평단가 확인
 - [ ] `docs/kb-api/`를 근거로 KB 국내 시세와 평단가 구현 (문서가 없으면 건너뜀)
 
 **완료 조건:** 우클릭 메뉴로 시작가와 평단가를 전환할 수 있고, 평단가 기준 꿈이 동작하며, 표시된 평단가가 증권사 앱과 일치한다.
