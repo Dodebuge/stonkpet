@@ -3,7 +3,7 @@
  * 창 이동, 상태 판단, 클릭 통과는 모두 Rust가 한다 (설계서 6장 "역할 분담").
  */
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { drawBalloon, drawBuiltin } from "./builtin";
 import type { View } from "./view";
 
@@ -129,7 +129,8 @@ window.addEventListener("contextmenu", (e) => {
   void invoke("pet_menu");
 });
 
-await listen<View>("view", (e) => void show(e.payload));
+// 전역 `listen`은 다른 캐릭터 창에 보낸 것까지 받으므로 이 창에 온 것만 듣는다.
+await getCurrentWebviewWindow().listen<View>("view", (e) => void show(e.payload));
 if (latest === 0) await show(await invoke<View>("pet_view"));
 // 숨긴 창에서는 requestAnimationFrame이 멈출 수 있으므로 그린 직후 바로 표시를 요청한다.
 await invoke("pet_ready");

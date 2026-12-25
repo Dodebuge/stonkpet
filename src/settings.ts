@@ -13,17 +13,19 @@ interface Character extends Record<Group, Record<string, Clip>> {
   basePath: string;
   displaySize: number;
 }
+interface Pet {
+  id: string;
+  market: string;
+  symbol: string;
+  character: string;
+  quoteProvider: string;
+  basis: { mode: string; startPrice: string; currency: string; holdingsProvider: string | null };
+}
 interface Settings {
-  pets: {
-    market: string;
-    symbol: string;
-    character: string;
-    quoteProvider: string;
-    basis: { mode: string; startPrice: string; currency: string; holdingsProvider: string | null };
-  }[];
+  pets: Pet[];
   dream: { basis: string };
   characters: Record<string, Character>;
-  ui: { colorScheme: string; hidePrices: boolean; openSessions: string; placement: string };
+  ui: { colorScheme: string; hidePrices: boolean; openSessions: string; startAtLogin: boolean; placement: string };
 }
 interface Report {
   key: string;
@@ -52,7 +54,10 @@ interface Row {
   status: HTMLElement;
 }
 const rows: Row[] = [];
+/** 편집 중인 설정. 저장을 누르기 전까지는 앱에 적용되지 않는다. */
 let settings: Settings;
+/** 지금 폼에 보이는 캐릭터의 순서. */
+let current = 0;
 
 function say(text: string, isError = false) {
   message.textContent = text;
@@ -113,26 +118,50 @@ function addRow(group: Group, name: string, label: string, clip?: Clip) {
   rows.push({ group, name, path, fps, image, status });
 }
 
-function fill() {
-  const pet = settings.pets[0];
-  const character = settings.characters[pet.character];
+/** `prefix-1`부터 아직 쓰지 않은 이름을 고른다. */
+function freeName(prefix: string, used: string[]) {
+  let n = 1;
+  while (used.includes(`${prefix}-${n}`)) n++;
+  return `${prefix}-${n}`;
+}
+
+function fillPet() {
+  const pet = settings.pets[current];
+  const names = settings.pets.map((p, i) => new Option(`${i + 1}. ${p.symbol}`, String(i), false, i === current));
+  $<HTMLSelectElement>("pet").replaceChildren(...names);
+  $<HTMLButtonElement>("removePet").disabled = settings.pets.length === 1;
   $("quoteProvider").value = pet.quoteProvider;
   $("market").value = pet.market;
   $("symbol").value = pet.symbol;
   $("basisMode").value = pet.basis.mode;
   $("startPrice").value = pet.basis.startPrice;
+  fillCharacter();
+}
+
+function fillCharacter() {
+  const name = settings.pets[current].character;
+  const character = settings.characters[name];
+  const sets = Object.keys(settings.characters).map((n) => new Option(n, n, false, n === name));
+  $<HTMLSelectElement>("character").replaceChildren(...sets);
   $("basePath").value = character.basePath;
   $("displaySize").value = String(character.displaySize);
-  $("dreamBasis").value = settings.dream.basis;
-  $("openSessions").value = settings.ui.openSessions;
-  $("colorScheme").value = settings.ui.colorScheme;
-  $("placement").value = settings.ui.placement;
-  $("hidePrices").checked = settings.ui.hidePrices;
+  rows.length = 0;
+  $<HTMLTableSectionElement>("clips").replaceChildren();
   for (const [group, title, names] of GROUPS) {
     for (const [name, label] of Object.entries(names)) {
       addRow(group, name, `${title}: ${label}`, character[group][name]);
     }
   }
+}
+
+function fill() {
+  fillPet();
+  $("dreamBasis").value = settings.dream.basis;
+  $("openSessions").value = settings.ui.openSessions;
+  $("colorScheme").value = settings.ui.colorScheme;
+  $("placement").value = settings.ui.placement;
+  $("hidePrices").checked = settings.ui.hidePrices;
+  $("startAtLogin").checked = settings.ui.startAtLogin;
 }
 
 /** 폼의 이미지 설정. */
@@ -153,10 +182,10 @@ function readCharacter(): Character {
   return out;
 }
 
-/** 폼의 값을 원래 설정에 덮어쓴다. 화면에 없는 항목은 그대로 둔다. */
-function readForm(): Settings {
-  const next = structuredClone(settings);
-  const pet = next.pets[0];
+/** 폼의 값을 편집 중인 설정에 덮어쓴다. 화면에 없는 항목은 그대로 둔다. */
+function readForm() {
+  const next = settings;
+  const pet = next.pets[current];
   pet.quoteProvider = $("quoteProvider").value;
   pet.market = $("market").value;
   pet.symbol = $("symbol").value.trim().toUpperCase();
@@ -170,7 +199,7 @@ function readForm(): Settings {
   next.ui.colorScheme = $("colorScheme").value;
   next.ui.placement = $("placement").value;
   next.ui.hidePrices = $("hidePrices").checked;
-  return next;
+  next.ui.startAtLogin = $("startAtLogin").checked;
 }
 
 async function inspect() {
@@ -222,14 +251,75 @@ $("tossAccount").addEventListener("change", () =>
     say("계좌를 저장했습니다");
   }),
 );
+/** 앱에 적용된 기준 방식. 메뉴에서 바꾼 것을 알아내려고 기억한다. */
+const appliedModes = new Map<string, string>();
+function rememberModes(applied: Settings) {
+  for (const pet of applied.pets) appliedModes.set(pet.id, pet.basis.mode);
+}
 // 메뉴에서 기준을 바꿨으면 열려 있던 설정 창에도 반영한다.
 window.addEventListener("focus", () =>
   void run(async () => {
     if (!settings) return;
-    const { mode, holdingsProvider } = (await invoke<Settings>("get_settings")).pets[0].basis;
-    const basis = settings.pets[0].basis;
-    if (mode !== basis.mode) $("basisMode").value = mode;
-    Object.assign(basis, { mode, holdingsProvider });
+    const applied = await invoke<Settings>("get_settings");
+    for (const { id, basis } of applied.pets) {
+      const index = settings.pets.findIndex((p) => p.id === id);
+      if (index < 0 || basis.mode === appliedModes.get(id)) continue;
+      settings.pets[index].basis.mode = basis.mode;
+      if (index === current) $("basisMode").value = basis.mode;
+    }
+    rememberModes(applied);
+  }),
+);
+
+/** 폼을 간직하고 다른 캐릭터를 보여 준다. */
+async function showPet(index: number) {
+  current = index;
+  fillPet();
+  await inspect();
+}
+$("pet").addEventListener("change", () =>
+  void run(async () => {
+    const next = Number($("pet").value);
+    readForm();
+    await showPet(next);
+  }),
+);
+$("addPet").addEventListener("click", () =>
+  void run(async () => {
+    readForm();
+    const pet = structuredClone(settings.pets[current]);
+    pet.id = freeName("pet", settings.pets.map((p) => p.id));
+    settings.pets.push(pet);
+    await showPet(settings.pets.length - 1);
+    say("종목 코드와 시작가를 바꾸고 저장하세요");
+  }),
+);
+$("removePet").addEventListener("click", () =>
+  void run(async () => {
+    settings.pets.splice(current, 1);
+    await showPet(Math.min(current, settings.pets.length - 1));
+    say("저장하면 화면에서 사라집니다");
+  }),
+);
+$("character").addEventListener("change", () =>
+  void run(async () => {
+    const next = $("character").value;
+    readForm();
+    settings.pets[current].character = next;
+    fillCharacter();
+    await inspect();
+  }),
+);
+$("addCharacter").addEventListener("click", () =>
+  void run(async () => {
+    readForm();
+    const name = freeName("character", Object.keys(settings.characters));
+    const { basePath, displaySize } = readCharacter();
+    settings.characters[name] = { basePath, displaySize, idle: {}, walk: {}, sleep: {}, common: {} };
+    settings.pets[current].character = name;
+    fillCharacter();
+    await inspect();
+    say("이미지 경로를 지정하고 저장하세요. 비워 두면 내장 그림을 씁니다");
   }),
 );
 
@@ -276,16 +366,18 @@ $<HTMLFormElement>("form").addEventListener("submit", (e) => {
   e.preventDefault();
   void run(async () => {
     say("저장하는 중...");
-    const next = readForm();
+    readForm();
+    fillPet();
     await inspect();
-    await invoke("save_settings", { settings: next });
-    settings = next;
+    await invoke("save_settings", { settings });
+    rememberModes(settings);
     say("저장하고 적용했습니다");
   });
 });
 
 await run(async () => {
   settings = await invoke<Settings>("get_settings");
+  rememberModes(settings);
   fill();
   await showToss();
   await inspect();
