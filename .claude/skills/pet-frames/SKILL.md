@@ -60,6 +60,7 @@ as the reference image, no text, no shadow, no watermark
 | `feet` | 왼발 왼쪽·오른쪽 x, 오른발 왼쪽·오른쪽 x, 다리가 시작되는 y |
 | `eyes`, `closedEyes` | 눈 영역 `[왼쪽, 위, 오른쪽, 아래]`과, 같은 위치에 감은 눈이 그려진 그림 |
 | `float` | 몸과 따로 떠다니는 영역(꿈 풍선, 물음표). 몸과 겹치지 않게 잡는다 |
+| `still` | 움직이지 않을 영역(바닥선, AI 표시). 몸과 겹치지 않게 잡는다 |
 | `pivotY` | 회전 중심의 y. 집힘은 머리 쪽 |
 
 동작의 크기나 장수는 `make-frames.ps1`의 `Counts`와 `Motion`에서 바꾼다.

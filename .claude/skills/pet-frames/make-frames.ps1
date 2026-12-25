@@ -20,15 +20,16 @@ public class Src { public int W,H; public byte[] A; public double L,T,R,B;
   int l=W,t=H,r=0,m=0; var rows=new int[H]; var cols=new int[W]; for(int y=0;y<H;y++)for(int x=0;x<W;x++) if(A[(y*W+x)*4+3]>=160){rows[y]++;cols[x]++;} for(int y=0;y<H;y++) if(rows[y]>=4){t=Math.Min(t,y);m=y+1;} for(int x=0;x<W;x++) if(cols[x]>=4){l=Math.Min(l,x);r=x+1;} double k=390.0/H; L=l*k;T=t*k;R=r*k;B=m*k; }
  public void Add(double x,double y,double[] o){ int i=(int)Math.Floor(x*H/390),j=(int)Math.Floor(y*H/390); if(i<0||j<0||i>=W||j>=H) return; int p=(j*W+i)*4; double a=A[p+3]; o[0]+=A[p]*a;o[1]+=A[p+1]*a;o[2]+=A[p+2]*a;o[3]+=a; } }
 public class Pose { public double Sx=1,Sy=1,Shear,Rot,Dx,Dy,LiftL,LiftR,StepL,StepR,Cloud; public bool Blink; }
-public class Clip { public Src S,Closed; public double Scale=1,PivotY=-1; public double[] Feet; public double[][] Eyes=new double[0][],Float=new double[0][];
+public class Clip { public Src S,Closed; public double Scale=1,PivotY=-1; public double[] Feet; public double[][] Eyes=new double[0][],Float=new double[0][],Still=new double[0][];
  public static bool In(double[][] r,double x,double y){ foreach(var q in r) if(x>q[0]&&y>q[1]&&x<q[2]&&y<q[3]) return true; return false; } }
 public static class An {
  public static string Save(Clip c,Pose p,string dst){ var s=c.S; double k=c.Scale*256/390; k=Math.Min(k,252/(s.R-s.L)); double ox=c.Scale==1?0:128-(s.L+s.R)/2*k; ox=Math.Max(2-s.L*k,Math.Min(254-s.R*k,ox)); double oy=254-s.B*k; double cx=(s.L+s.R)/2, by=s.B, py=c.PivotY<0?by:c.PivotY; double cs=Math.Cos(-p.Rot),sn=Math.Sin(-p.Rot);
   var o=new byte[256*256*4]; const int N=4; bool edge=false; for(int Y=0;Y<256;Y++)for(int X=0;X<256;X++){ var q=new double[4]; for(int v=0;v<N;v++)for(int u=0;u<N;u++){ double x=(X+(u+.5)/N-ox)/k, y=(Y+(v+.5)/N-oy)/k;
+    if(Clip.In(c.Still,x,y)){ s.Add(x,y,q); if(q[3]>0) continue; }
     if(Clip.In(c.Float,x,y-p.Cloud)){ s.Add(x,y-p.Cloud,q); if(q[3]>0) continue; }
     x-=p.Dx;y-=p.Dy; double rx=x-cx,ry=y-py; x=cx+rx*cs-ry*sn; y=py+rx*sn+ry*cs; y=by-(by-y)/p.Sy; x=cx+(x-cx-p.Shear*(by-y))/p.Sx;
     if(c.Feet!=null&&y>c.Feet[4]){ double f=c.Feet[4]; bool left=x<(c.Feet[1]+c.Feet[2])/2; double li=left?p.LiftL:p.LiftR, st=left?p.StepL:p.StepR; x-=st*Math.Min(1,(y-f)/12); y=f+(y-f)/(1-li); }
-    if(Clip.In(c.Float,x,y)) continue;
+    if(Clip.In(c.Float,x,y)||Clip.In(c.Still,x,y)) continue;
     if(p.Blink&&c.Closed!=null&&Clip.In(c.Eyes,x,y)) c.Closed.Add(x,y,q); else s.Add(x,y,q); }
    int i=(Y*256+X)*4; double a=q[3]/(N*N); if(a>0){ for(int z=0;z<3;z++) o[i+z]=(byte)Math.Min(255,Math.Round(q[z]/q[3])); o[i+3]=(byte)Math.Round(a); if(a>100&&(X==0||Y==0||X==255||Y==255)) edge=true; } }
   Directory.CreateDirectory(Path.GetDirectoryName(dst)); using(var b=new Bitmap(256,256,PixelFormat.Format32bppArgb)){ var d=b.LockBits(new Rectangle(0,0,256,256),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb); Marshal.Copy(o,0,d.Scan0,o.Length); b.UnlockBits(d); b.Save(dst,ImageFormat.Png); } return edge?"잘림: "+dst:null; }
@@ -89,6 +90,7 @@ foreach ($name in [An]::Counts.Keys) {
   if ($r.pivotY) { $clip.PivotY = $r.pivotY }
   if ($r.feet) { $clip.Feet = [double[]]$r.feet }
   if ($r.float) { $clip.Float = Convert-Rects $r.float }
+  if ($r.still) { $clip.Still = Convert-Rects $r.still }
   if ($r.eyes -and $r.closedEyes) { $clip.Eyes = Convert-Rects $r.eyes; $clip.Closed = Get-Source $r.closedEyes 0 }
   $n = [An]::Counts[$name]
   for ($i = 0; $i -lt $n; $i++) {
