@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <title>StockPet</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+      body { display: flex; align-items: flex-end; justify-content: center; font: 13px/1.45 system-ui, sans-serif; }
+      #bubble {
+        max-width: 250px; margin-bottom: 4px; padding: 7px 12px; border-radius: 12px;
+        background: #fffdf7; color: #3b2f26; border: 1.5px solid #5b4636; text-align: center;
+        word-break: keep-all; overflow-wrap: anywhere;
+      }
+      #bubble[hidden] { display: none; }
+      #percent { font-weight: 700; font-size: 15px; }
+      #percent.red { color: #c62828; }
+      #percent.blue { color: #1558c0; }
+      #percent.green { color: #1b7a34; }
+      #percent.gray { color: #666; }
+    </style>
+  </head>
+  <body>
+    <div id="bubble" hidden><div id="lines"></div><div id="percent"></div></div>
+    <script type="module" src="/src/bubble.ts"></script>
+  </body>
+</html>
