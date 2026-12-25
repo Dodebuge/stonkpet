@@ -83,4 +83,7 @@ pub enum ProviderError {
     /// 장이 막 끝나 종가가 아직 확정되지 않았다. 잠시 뒤 다시 조회한다.
     #[error("not ready yet")]
     NotReady,
+    /// 계좌가 여러 개이거나 골라 둔 계좌가 없어졌다. 사용자가 골라야 한다.
+    #[error("account not selected")]
+    AccountRequired,
 }

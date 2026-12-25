@@ -12,8 +12,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::PoisonError;
 use std::time::Duration;
-use stockpet_core::quote::{Market, Quote, Symbol};
+use stockpet_core::quote::{AverageCost, Market, Quote, Symbol};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -31,6 +32,9 @@ const MAX_REJECTIONS: usize = 3;
 pub struct Credentials {
     pub client_id: String,
     pub client_secret: String,
+    /// 평단가를 조회할 계좌의 식별자(`accountSeq`). 고르지 않았으면 `None`.
+    #[serde(default)]
+    pub account: Option<i64>,
 }
 
 impl fmt::Debug for Credentials {
@@ -63,17 +67,21 @@ pub(super) enum Endpoint {
     Stocks,
     Candles,
     Calendar(Market),
+    Accounts,
+    Holdings,
 }
 
 impl Endpoint {
     #[cfg(test)]
-    const ALL: [Endpoint; 6] = [
+    const ALL: [Endpoint; 8] = [
         Endpoint::Token,
         Endpoint::Prices,
         Endpoint::Stocks,
         Endpoint::Candles,
         Endpoint::Calendar(Market::Kr),
         Endpoint::Calendar(Market::Us),
+        Endpoint::Accounts,
+        Endpoint::Holdings,
     ];
 
     fn method(self) -> Method {
@@ -91,6 +99,8 @@ impl Endpoint {
             Endpoint::Candles => "/api/v1/candles",
             Endpoint::Calendar(Market::Kr) => "/api/v1/market-calendar/KR",
             Endpoint::Calendar(Market::Us) => "/api/v1/market-calendar/US",
+            Endpoint::Accounts => "/api/v1/accounts",
+            Endpoint::Holdings => "/api/v1/holdings",
         }
     }
 }
@@ -105,6 +115,7 @@ struct TokenState {
 pub struct TossClient {
     http: reqwest::Client,
     credentials: Credentials,
+    account: std::sync::Mutex<Option<i64>>,
     rest_host: String,
     stream_url: String,
     /// 발급하는 동안 잠가 두므로, 동시에 만료돼도 한 번만 새로 받는다.
@@ -143,6 +154,35 @@ struct Stock {
     name: String,
 }
 
+/// 계좌 목록의 한 줄. 계좌번호는 끝 4자리만 남기고 버린다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub seq: i64,
+    pub last_digits: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAccount {
+    account_no: String,
+    account_seq: i64,
+}
+
+#[derive(Deserialize)]
+struct Holdings {
+    items: Vec<Holding>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Holding {
+    symbol: String,
+    market_country: String,
+    currency: String,
+    quantity: Decimal,
+    average_purchase_price: Decimal,
+}
+
 impl TossClient {
     pub fn new(credentials: Credentials) -> Result<Self, ProviderError> {
         Self::build(credentials, REST_HOST.into(), STREAM_URL.into(), true)
@@ -154,6 +194,7 @@ impl TossClient {
         let credentials = Credentials {
             client_id: "fake-client-id".into(),
             client_secret: "fake-client-secret".into(),
+            account: None,
         };
         Self::build(credentials, rest_host, stream_url, false).unwrap()
     }
@@ -172,11 +213,77 @@ impl TossClient {
             .map_err(|_| ProviderError::Network)?;
         Ok(Self {
             http,
+            account: std::sync::Mutex::new(credentials.account),
             credentials,
             rest_host,
             stream_url,
             token: Mutex::default(),
         })
+    }
+
+    /// OS 보안 저장소에 저장할 값. 지금 고른 계좌를 담는다.
+    pub fn credentials(&self) -> Credentials {
+        Credentials {
+            account: self.account(),
+            ..self.credentials.clone()
+        }
+    }
+
+    pub fn account(&self) -> Option<i64> {
+        *self.account.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set_account(&self, seq: i64) {
+        *self.account.lock().unwrap_or_else(PoisonError::into_inner) = Some(seq);
+    }
+
+    pub async fn accounts(&self) -> Result<Vec<Account>, ProviderError> {
+        let raw: Vec<RawAccount> = self.get(Endpoint::Accounts, &[]).await?;
+        Ok(raw
+            .into_iter()
+            .map(|a| {
+                let skip = a.account_no.chars().count().saturating_sub(4);
+                Account {
+                    seq: a.account_seq,
+                    last_digits: a.account_no.chars().skip(skip).collect(),
+                }
+            })
+            .collect())
+    }
+
+    /// 고른 계좌의 평단가. 고르지 않았고 계좌가 하나뿐이면 그 계좌를 쓴다.
+    pub(super) async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
+        if self.account().is_none() {
+            match self.accounts().await?.as_slice() {
+                [only] => self.set_account(only.seq),
+                _ => return Err(ProviderError::AccountRequired),
+            }
+        }
+        let holdings: Holdings = match self.get(Endpoint::Holdings, &[]).await {
+            // 이 주소의 404는 종목이 아니라 계좌가 없다는 뜻이다.
+            Err(ProviderError::UnknownSymbol) => return Err(ProviderError::AccountRequired),
+            result => result?,
+        };
+        Ok(holdings
+            .items
+            .into_iter()
+            .filter(|h| h.quantity > Decimal::ZERO)
+            .filter_map(|h| {
+                let market = match h.market_country.as_str() {
+                    "KR" => Market::Kr,
+                    "US" => Market::Us,
+                    _ => return None,
+                };
+                Some(AverageCost {
+                    symbol: Symbol {
+                        market,
+                        code: h.symbol,
+                    },
+                    average_price: h.average_purchase_price,
+                    currency: h.currency,
+                })
+            })
+            .collect())
     }
 
     pub(super) fn stream_url(&self) -> &str {
@@ -258,13 +365,14 @@ impl TossClient {
     ) -> Result<T, ProviderError> {
         loop {
             let token = self.token().await?;
-            let response = self
+            let mut request = self
                 .request(endpoint)
                 .query(query)
-                .header(header::AUTHORIZATION, token.bearer())
-                .send()
-                .await
-                .map_err(|_| ProviderError::Network)?;
+                .header(header::AUTHORIZATION, token.bearer());
+            if let (Endpoint::Holdings, Some(seq)) = (endpoint, self.account()) {
+                request = request.header("X-Tossinvest-Account", seq);
+            }
+            let response = request.send().await.map_err(|_| ProviderError::Network)?;
             if response.status() == StatusCode::UNAUTHORIZED {
                 self.reject(&token).await?;
                 continue;
@@ -412,6 +520,52 @@ mod tests {
         let result = client.prices(&[samsung()]).await;
         assert!(matches!(result, Err(ProviderError::Unauthorized)));
         assert_eq!(server.issued(), 3);
+    }
+
+    const HOLDINGS: &str = r#"{"result":{"items":[
+        {"symbol":"005930","marketCountry":"KR","currency":"KRW","quantity":"100","averagePurchasePrice":"65000.5"},
+        {"symbol":"AAPL","marketCountry":"US","currency":"USD","quantity":"10","averagePurchasePrice":"155.3"},
+        {"symbol":"OLD","marketCountry":"US","currency":"USD","quantity":"0","averagePurchasePrice":"1"}]}}"#;
+
+    async fn account_server(accounts: &'static str) -> RestServer {
+        RestServer::start(move |request, issued| match request.path.as_str() {
+            "/oauth2/token" => Reply::token(issued),
+            "/api/v1/accounts" => Reply::ok(accounts),
+            "/api/v1/holdings" if request.account == "7" => Reply::ok(HOLDINGS),
+            _ => Reply::status(404),
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn single_account_is_used_and_number_is_masked() {
+        let server = account_server(
+            r#"{"result":[{"accountNo":"00000001234","accountSeq":7,"accountType":"BROKERAGE"}]}"#,
+        )
+        .await;
+        let client = TossClient::for_test(server.url(), String::new());
+        let accounts = client.accounts().await.unwrap();
+        assert_eq!(accounts[0].last_digits, "1234");
+        let costs = client.average_costs().await.unwrap();
+        assert_eq!(costs.len(), 2, "수량이 0이면 보유하지 않은 것이다");
+        assert_eq!(costs[0].average_price.to_string(), "65000.5");
+        assert_eq!(costs[1].symbol.market, Market::Us);
+        assert_eq!(client.credentials().account, Some(7));
+    }
+
+    #[tokio::test]
+    async fn several_accounts_need_a_choice() {
+        let server = account_server(
+            r#"{"result":[{"accountNo":"1","accountSeq":7},{"accountNo":"2","accountSeq":8}]}"#,
+        )
+        .await;
+        let client = TossClient::for_test(server.url(), String::new());
+        let required = |r| matches!(r, Err(ProviderError::AccountRequired));
+        assert!(required(client.average_costs().await));
+        client.set_account(9); // 없어진 계좌
+        assert!(required(client.average_costs().await));
+        client.set_account(7);
+        assert_eq!(client.average_costs().await.unwrap().len(), 2);
     }
 
     #[tokio::test]
