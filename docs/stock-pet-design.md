@@ -388,7 +388,7 @@ stockpet/
 │  ├─ capabilities/              # pet.json, settings.json
 │  └─ src/platform/              # windows.rs, macos.rs, linux.rs
 ├─ src/                          # TypeScript: pet, settings
-└─ .github/workflows/ci.yml      # Windows, macOS, Ubuntu 빌드
+└─ .github/workflows/ci.yml      # Windows, Ubuntu 빌드 (macOS는 당분간 제외)
 ```
 
 프런트엔드 프레임워크는 쓰지 않는다. 화면이 두 개뿐이라 TypeScript만으로 충분하다.
@@ -706,7 +706,7 @@ KB의 개인용 Open API는 2026년 7월 오픈베타로 시작됐다. 아래 �
 
 `MockQuoteProvider` 시나리오: `sweep`(-12%에서 +12%까지 왕복하며 모든 기분 통과), `flicker`(+5% 경계에서 흔들림), `disconnect`(끊김과 복구), `closed-happy`, `closed-plain`, `closed-nightmare`(장 마감과 세 가지 잠). Mock은 평단가도 제공한다.
 
-CI는 Windows, macOS, Ubuntu에서 빌드와 자동 테스트를 돌린다. 투명 창, 항상 위, 드래그는 CI로 확인할 수 없으므로 실제 화면에서 확인한다.
+CI는 Windows와 Ubuntu에서 빌드와 자동 테스트를 돌린다. macOS는 당분간 제외한다. 투명 창, 항상 위, 드래그는 CI로 확인할 수 없으므로 실제 화면에서 확인한다.
 
 테스트와 자동화에서는 실제 증권사 서버를 호출하지 않는다. 실제 연결은 사용자가 앱에서 직접 확인한다.
 
@@ -763,7 +763,7 @@ CI는 Windows, macOS, Ubuntu에서 빌드와 자동 테스트를 돌린다. 투�
 - [x] 여러 종목, 여러 캐릭터 (캐릭터마다 웹뷰가 늘어나므로 메모리 실측 후 최대 수를 정함: 2마리)
 - [x] 자동 실행 (`tauri-plugin-autostart`)
 - [x] 전체 화면 앱에서 숨기기. Windows부터 구현하고 다른 OS는 가능한 범위만
-- [x] 설치 파일: Windows NSIS, macOS DMG, Ubuntu deb와 AppImage. 각 OS의 CI에서 만든다
+- [x] 설치 파일: Windows NSIS, macOS DMG, Ubuntu deb와 AppImage. 각 OS의 CI에서 만든다 (macOS는 당분간 제외)
 - [ ] 24시간 실행 시험 (`scripts/soak.ps1`)
 
 **완료 조건:** 새 PC에 설치해 종목 등록까지 할 수 있고, 24시간 동안 메모리가 계속 늘지 않는다.

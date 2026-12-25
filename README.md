@@ -13,10 +13,9 @@ GitHub의 **Actions → Installers**에서 최근 실행을 열고 Artifacts에�
 | OS | 파일 |
 |---|---|
 | Windows | `StockPet_..._x64-setup.exe`. 관리자 권한 없이 현재 사용자에게 설치 |
-| macOS (Apple 실리콘) | `.dmg` |
 | Ubuntu 22.04 이상 | `.deb` 또는 `.AppImage` |
 
-코드 서명을 하지 않아 Windows SmartScreen이나 macOS Gatekeeper가 경고할 수 있습니다. 직접 만들려면 `npm run tauri build`를 실행하세요. 결과는 `target/release/bundle/`에 생깁니다.
+코드 서명을 하지 않아 Windows SmartScreen이 경고할 수 있습니다. 직접 만들려면 `npm run tauri build`를 실행하세요. 결과는 `target/release/bundle/`에 생깁니다.
 
 ## 개발 실행
 
@@ -36,7 +35,8 @@ npm run tauri build -- --no-bundle
 | OS | 상태 |
 |---|---|
 | Windows 11 | 주요 동작 확인 ([시험 결과](docs/platform-results.md)) |
-| macOS, Ubuntu | 설치 파일은 CI에서 만들지만 실행해 보지 않음 |
+| Ubuntu | 설치 파일은 CI에서 만들지만 실행해 보지 않음 |
+| macOS | 당분간 CI와 설치 파일에서 제외. 실행해 보지 않음 |
 
 ## 조작
 
