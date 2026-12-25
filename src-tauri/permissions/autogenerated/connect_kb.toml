@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-kb"
+description = "Enables the connect_kb command without any pre-configured scope."
+commands.allow = ["connect_kb"]
+
+[[permission]]
+identifier = "deny-connect-kb"
+description = "Denies the connect_kb command without any pre-configured scope."
+commands.deny = ["connect_kb"]

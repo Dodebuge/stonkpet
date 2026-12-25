@@ -3,12 +3,13 @@
 use crate::images::CharacterSet;
 use crate::menu::{self, PetMenu};
 use crate::settings::{Character, Settings};
-use crate::source::guide;
+use crate::source::{guide, KB, TOSS};
 use crate::state::{load_images, next_generation, AppState, Bubble, View};
 use crate::{vault, windows};
 use serde::Serialize;
 use std::sync::Arc;
 use stockpet_core::quote::{Market, Symbol};
+use stockpet_providers::kb::{self, KbClient};
 use stockpet_providers::toss::{Credentials, TossClient};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
@@ -188,7 +189,7 @@ pub async fn pick_path(window: WebviewWindow, folder: bool) -> Result<Option<Str
     }
 }
 
-/// "현재가로 채우기". 토스는 바로 조회하고, 모의 시세는 지금 받고 있는 종목만 가능하다.
+/// "현재가로 채우기". 증권사는 바로 조회하고, 모의 시세는 지금 받고 있는 종목만 가능하다.
 #[tauri::command]
 pub async fn current_price(
     provider: String,
@@ -196,13 +197,18 @@ pub async fn current_price(
     symbol: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    if provider == "toss" {
-        let client = toss_client(&state)?;
+    if provider != "mock" {
         let symbol = Symbol {
             market,
             code: symbol,
         };
-        let quote = client.price(&symbol).await.map_err(|e| guide(&e))?;
+        let quote = if provider == "kb" {
+            let client = kb_client(&state)?;
+            client.price(&symbol).await.map_err(|e| guide(KB, &e))?
+        } else {
+            let client = toss_client(&state)?;
+            client.price(&symbol).await.map_err(|e| guide(TOSS, &e))?
+        };
         return Ok(quote.price.to_string());
     }
     let inner = state.lock();
@@ -218,14 +224,14 @@ pub async fn current_price(
 // 증권사 키는 웹뷰에서 한 번 받기만 한다. 저장된 키를 돌려주는 명령은 만들지 않는다.
 
 fn toss_client(state: &AppState) -> Result<Arc<TossClient>, String> {
-    let client = state.lock().toss.clone();
+    let client = state.lock().brokers.toss.clone();
     client.ok_or_else(|| "토스증권 키를 먼저 연결하세요".into())
 }
 
 /// 키가 등록돼 있는지만 알려 준다.
 #[tauri::command]
 pub fn toss_connected(state: State<AppState>) -> bool {
-    state.lock().toss.is_some()
+    state.lock().brokers.toss.is_some()
 }
 
 /// 키로 접속해 보고, 성공했을 때만 OS 보안 저장소에 저장한다.
@@ -243,13 +249,13 @@ pub async fn connect_toss(
     if keys.client_id.is_empty() || keys.client_secret.is_empty() {
         return Err("Client ID와 Client Secret을 모두 입력하세요".into());
     }
-    let client = TossClient::new(keys.clone()).map_err(|e| guide(&e))?;
-    client.check().await.map_err(|e| guide(&e))?;
+    let client = TossClient::new(keys.clone()).map_err(|e| guide(TOSS, &e))?;
+    client.check().await.map_err(|e| guide(TOSS, &e))?;
     let saved = vault::run(move || vault::save(vault::TOSS, &keys)).await;
     {
         let mut inner = state.lock();
-        inner.toss = Some(Arc::new(client));
-        inner.restart_toss = true;
+        inner.brokers.toss = Some(Arc::new(client));
+        inner.restart_brokers = true;
     }
     Ok(match saved {
         Ok(()) => "토스증권에 연결했습니다".into(),
@@ -261,8 +267,8 @@ pub async fn connect_toss(
 #[tauri::command]
 pub async fn test_toss(state: State<'_, AppState>) -> Result<String, String> {
     let client = toss_client(&state)?;
-    client.check().await.map_err(|e| guide(&e))?;
-    state.lock().restart_toss = true;
+    client.check().await.map_err(|e| guide(TOSS, &e))?;
+    state.lock().restart_brokers = true;
     Ok("토스증권에 정상으로 연결됩니다".into())
 }
 
@@ -271,8 +277,8 @@ pub async fn test_toss(state: State<'_, AppState>) -> Result<String, String> {
 pub async fn disconnect_toss(state: State<'_, AppState>) -> Result<(), String> {
     {
         let mut inner = state.lock();
-        inner.toss = None;
-        inner.restart_toss = true;
+        inner.brokers.toss = None;
+        inner.restart_brokers = true;
     }
     vault::run(|| vault::delete(vault::TOSS)).await
 }
@@ -288,7 +294,7 @@ pub struct AccountOption {
 #[tauri::command]
 pub async fn toss_accounts(state: State<'_, AppState>) -> Result<Vec<AccountOption>, String> {
     let client = toss_client(&state)?;
-    let accounts = client.accounts().await.map_err(|e| guide(&e))?;
+    let accounts = client.accounts().await.map_err(|e| guide(TOSS, &e))?;
     let chosen = client.account();
     let only = accounts.len() == 1;
     Ok(accounts
@@ -305,12 +311,70 @@ pub async fn toss_accounts(state: State<'_, AppState>) -> Result<Vec<AccountOpti
 #[tauri::command]
 pub async fn select_toss_account(seq: i64, state: State<'_, AppState>) -> Result<(), String> {
     let client = toss_client(&state)?;
-    let accounts = client.accounts().await.map_err(|e| guide(&e))?;
+    let accounts = client.accounts().await.map_err(|e| guide(TOSS, &e))?;
     if !accounts.iter().any(|a| a.seq == seq) {
         return Err("계좌를 찾을 수 없습니다. 목록을 다시 불러오세요".into());
     }
     client.set_account(seq);
-    state.lock().restart_toss = true; // 이전 계좌의 평단가를 버린다
+    state.lock().restart_brokers = true; // 이전 계좌의 평단가를 버린다
     let keys = client.credentials();
     vault::run(move || vault::save(vault::TOSS, &keys)).await
+}
+
+fn kb_client(state: &AppState) -> Result<Arc<KbClient>, String> {
+    let client = state.lock().brokers.kb.clone();
+    client.ok_or_else(|| "KB증권 키를 먼저 연결하세요".into())
+}
+
+#[tauri::command]
+pub fn kb_connected(state: State<AppState>) -> bool {
+    state.lock().brokers.kb.is_some()
+}
+
+/// 키로 접속해 보고, 성공했을 때만 OS 보안 저장소에 저장한다.
+#[tauri::command]
+pub async fn connect_kb(
+    app_key: String,
+    app_secret: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let keys = kb::Credentials {
+        app_key: app_key.trim().into(),
+        app_secret: app_secret.trim().into(),
+    };
+    if keys.app_key.is_empty() || keys.app_secret.is_empty() {
+        return Err("App Key와 App Secret을 모두 입력하세요".into());
+    }
+    let client = KbClient::new(keys.clone()).map_err(|e| guide(KB, &e))?;
+    client.check().await.map_err(|e| guide(KB, &e))?;
+    let saved = vault::run(move || vault::save(vault::KB, &keys)).await;
+    {
+        let mut inner = state.lock();
+        inner.brokers.kb = Some(Arc::new(client));
+        inner.restart_brokers = true;
+    }
+    Ok(match saved {
+        Ok(()) => "KB증권에 연결했습니다".into(),
+        Err(e) => format!("연결했지만 {e}. 앱을 다시 켜면 키를 다시 입력해야 합니다"),
+    })
+}
+
+/// 저장된 키로 접속해 본다. 성공하면 멈춰 있던 시세도 다시 받는다.
+#[tauri::command]
+pub async fn test_kb(state: State<'_, AppState>) -> Result<String, String> {
+    let client = kb_client(&state)?;
+    client.check().await.map_err(|e| guide(KB, &e))?;
+    state.lock().restart_brokers = true;
+    Ok("KB증권에 정상으로 연결됩니다".into())
+}
+
+/// 저장된 키와 메모리의 연결 정보를 모두 지운다.
+#[tauri::command]
+pub async fn disconnect_kb(state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut inner = state.lock();
+        inner.brokers.kb = None;
+        inner.restart_brokers = true;
+    }
+    vault::run(|| vault::delete(vault::KB)).await
 }

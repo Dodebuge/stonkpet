@@ -4,9 +4,8 @@
 //! 시세와 따로 실행하므로 여기서 생긴 문제는 시세를 멈추지 않는다. 조회에 실패하면
 //! 마지막으로 성공한 값을 남겨 둔다.
 
-use crate::source::guide;
+use crate::source::{guide, no_key, Source};
 use chrono::{DateTime, Utc};
-use std::sync::Arc;
 use std::time::Duration;
 use stockpet_core::basis::Average;
 use stockpet_core::quote::{AverageCost, Symbol};
@@ -48,17 +47,21 @@ pub struct HoldingsWatch {
 }
 
 impl HoldingsWatch {
-    /// `refresh`가 바뀌면 기다리지 않고 바로 다시 조회한다.
-    pub fn start(provider: Arc<dyn HoldingsProvider>, refresh: watch::Receiver<()>) -> Self {
+    /// `refresh`가 바뀌면 기다리지 않고 바로 다시 조회한다. 키가 없으면 안내만 남긴다.
+    pub fn start(source: Source, refresh: watch::Receiver<()>) -> Self {
         let (tx, checked) = watch::channel(Checked::default());
         let stop = CancellationToken::new();
         let token = stop.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::select! {
-                () = token.cancelled() => {}
-                () = poll(&*provider, refresh, &tx) => {}
-            }
-        });
+        if let Some(provider) = source.holdings {
+            tauri::async_runtime::spawn(async move {
+                tokio::select! {
+                    () = token.cancelled() => {}
+                    () = poll(source.label, &*provider, refresh, &tx) => {}
+                }
+            });
+        } else {
+            tx.send_modify(|checked| checked.error = Some(no_key(source.label)));
+        }
         Self {
             checked,
             _stop: stop.drop_guard(),
@@ -67,6 +70,7 @@ impl HoldingsWatch {
 }
 
 async fn poll(
+    label: &str,
     provider: &dyn HoldingsProvider,
     mut refresh: watch::Receiver<()>,
     out: &watch::Sender<Checked>,
@@ -94,7 +98,7 @@ async fn poll(
                     error: None,
                 };
             }
-            Err(e) => checked.error = Some(guide(&e)),
+            Err(e) => checked.error = Some(guide(label, &e)),
         });
         let timer = async {
             match wait {
@@ -159,7 +163,7 @@ mod tests {
             seen
         };
         let seen = tokio::select! {
-            () = poll(&script, refresh.subscribe(), &tx) => unreachable!(),
+            () = poll("모의 시세", &script, refresh.subscribe(), &tx) => unreachable!(),
             seen = check => seen,
         };
         let held = Average::Held {

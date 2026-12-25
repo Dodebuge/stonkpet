@@ -5,6 +5,7 @@
 //!
 //! - [`Link`]: 제공자 하나와의 연결. 토스는 동시 연결 수가 정해져 있어 같은 제공자를 쓰는
 //!   캐릭터가 모두 함께 쓴다. 종목별로 최신 시세만 남긴다.
+//! - [`Holdings`]: 증권사 하나의 평단가 조회. 시세와 다른 증권사를 고를 수 있다.
 //! - [`Track`]: 캐릭터 하나의 기분과 꿈.
 //!
 //! 장 운영 시간과 종가 조회는 오래 걸릴 수 있어 [`watch_market`]이 따로 맡는다.
@@ -12,7 +13,7 @@
 
 use crate::holdings::{Checked, HoldingsWatch};
 use crate::settings::{BasisMode, ColorScheme, PetConfig, Settings};
-use crate::source::{self, guide, Source};
+use crate::source::{self, guide, no_key, Source};
 use crate::split::SplitWatch;
 use crate::state::{AppState, Bubble, PetState, Status};
 use chrono::{Local, Utc};
@@ -53,15 +54,18 @@ struct Link {
     events: mpsc::Receiver<ProviderEvent>,
     latest: HashMap<Symbol, Quote>,
     connection: ConnectionState,
-    /// 평단가를 쓸 때만 조회한다.
-    holdings: Option<HoldingsWatch>,
-    /// 마지막으로 알린 평단가 조회 오류. 같은 내용은 한 번만 알린다.
-    holdings_error: Option<String>,
     /// 사용자가 조치해야 다시 받을 수 있는 이유.
     problem: Arc<OnceLock<String>>,
     problem_shown: bool,
     stop: CancellationToken,
     _stop: DropGuard,
+}
+
+/// 증권사 하나의 평단가 조회. 평단가를 쓰는 캐릭터가 있을 때만 둔다.
+struct Holdings {
+    watch: HoldingsWatch,
+    /// 마지막으로 알린 조회 오류. 같은 내용은 한 번만 알린다.
+    told: Option<String>,
 }
 
 impl Link {
@@ -73,16 +77,17 @@ impl Link {
         match source.data.clone() {
             Some(data) => {
                 let (stop, problem) = (stop.clone(), problem.clone());
+                let label = source.label;
                 let symbols = symbols.subscribe();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = data.run(symbols, tx, stop.clone()).await {
-                        let _ = problem.set(guide(&e)); // 먼저 알려진 이유를 남긴다
+                        let _ = problem.set(guide(label, &e)); // 먼저 알려진 이유를 남긴다
                         stop.cancel();
                     }
                 });
             }
             None => {
-                let _ = problem.set("설정의 증권사에서 토스증권 키를 연결하세요".into());
+                let _ = problem.set(no_key(source.label));
             }
         }
         Self {
@@ -91,8 +96,6 @@ impl Link {
             events,
             latest: HashMap::new(),
             connection: ConnectionState::Connecting,
-            holdings: None,
-            holdings_error: None,
             problem,
             problem_shown: false,
             _stop: stop.clone().drop_guard(),
@@ -116,11 +119,12 @@ impl Link {
         let stop = self.stop.child_token();
         let guard = stop.clone().drop_guard();
         let (source, problem, all) = (self.source.clone(), self.problem.clone(), self.stop.clone());
+        let label = source.label;
         tauri::async_runtime::spawn(async move {
             tokio::select! {
                 () = stop.cancelled() => {}
                 Err(e) = watch_market(source, symbol, tx) => {
-                    let _ = problem.set(guide(&e));
+                    let _ = problem.set(guide(label, &e));
                     all.cancel();
                 }
             }
@@ -210,6 +214,7 @@ impl Track {
 
 struct Engine {
     links: HashMap<String, Link>,
+    holdings: HashMap<String, Holdings>,
     tracks: HashMap<String, Track>,
     split: SplitWatch,
 }
@@ -245,21 +250,23 @@ impl Engine {
     fn new(state: &AppState) -> Self {
         Self {
             links: HashMap::new(),
+            holdings: HashMap::new(),
             tracks: HashMap::new(),
             split: SplitWatch::load(&state.dirs.settings),
         }
     }
 
     fn evaluate(&mut self, state: &AppState) {
-        let (settings, resets, toss) = {
+        let (settings, resets, brokers) = {
             let mut inner = state.lock();
-            if std::mem::take(&mut inner.restart_toss) {
-                self.links.remove("toss");
-                self.tracks.retain(|_, track| track.provider != "toss");
+            if std::mem::take(&mut inner.restart_brokers) {
+                self.links.retain(|name, _| name == "mock");
+                self.holdings.retain(|name, _| name == "mock");
+                self.tracks.retain(|_, track| track.provider == "mock");
             }
             let taken = |p: &mut PetState| (p.id.clone(), std::mem::take(&mut p.reset));
             let resets: HashMap<String, bool> = inner.pets.iter_mut().map(taken).collect();
-            (inner.settings.clone(), resets, inner.toss.clone())
+            (inner.settings.clone(), resets, inner.brokers.clone())
         };
         self.links
             .retain(|name, _| settings.pets.iter().any(|p| p.quote_provider == *name));
@@ -271,14 +278,23 @@ impl Engine {
             if self.links.contains_key(name) {
                 continue;
             }
-            let source =
-                source::select(name, settings.ui.open_sessions, &state.mock, toss.as_ref());
+            let source = source::select(name, &settings, &state.mock, &brokers);
             let link = Link::start(source, symbols_of(&settings, name));
             self.links.insert(name.clone(), link);
         }
+        self.holdings
+            .retain(|name, _| needs_holdings(&settings, name));
+        for pet in &settings.pets {
+            let name = pet.holdings_provider();
+            if needs_holdings(&settings, name) && !self.holdings.contains_key(name) {
+                let source = source::select(name, &settings, &state.mock, &brokers);
+                let watch = HoldingsWatch::start(source, state.refresh_holdings.subscribe());
+                let holdings = Holdings { watch, told: None };
+                self.holdings.insert(name.into(), holdings);
+            }
+        }
         for (name, link) in &mut self.links {
             link.subscribe(symbols_of(&settings, name));
-            update_holdings(link, name, &settings, state);
             while let Ok(event) = link.events.try_recv() {
                 on_event(link, name, &mut self.split, state, event);
             }
@@ -300,7 +316,8 @@ impl Engine {
                 track.mood_known = false;
                 track.dream.reset();
             }
-            track.evaluate(state, &settings, pet, link);
+            let holdings = self.holdings.get_mut(pet.holdings_provider());
+            track.evaluate(state, &settings, pet, link, holdings);
         }
     }
 }
@@ -321,18 +338,13 @@ fn symbols_of(settings: &Settings, provider: &str) -> Vec<Symbol> {
     out
 }
 
-/// 이 제공자의 평단가를 쓰는 캐릭터가 있을 때만 조회한다.
-fn update_holdings(link: &mut Link, provider: &str, settings: &Settings, state: &AppState) {
+/// 이 제공자의 평단가를 쓰는 캐릭터가 있는지.
+fn needs_holdings(settings: &Settings, provider: &str) -> bool {
+    let always = settings.dream.basis == DreamBasis::Average;
     let mut pets = settings.pets.iter();
-    let wanted = settings.dream.basis == DreamBasis::Average
-        || pets.any(|p| p.quote_provider == provider && p.basis.mode == BasisMode::Average);
-    if !wanted {
-        link.holdings = None;
-    } else if link.holdings.is_none() {
-        let provider = link.source.holdings.clone();
-        link.holdings =
-            provider.map(|p| HoldingsWatch::start(p, state.refresh_holdings.subscribe()));
-    }
+    pets.any(|p| {
+        p.holdings_provider() == provider && (always || p.basis.mode == BasisMode::Average)
+    })
 }
 
 fn on_event(
@@ -370,6 +382,7 @@ impl Track {
         settings: &Settings,
         pet: &PetConfig,
         link: &mut Link,
+        holdings: Option<&mut Holdings>,
     ) {
         let symbol = pet.symbol();
         let mut notices: Vec<String> = Vec::new();
@@ -381,10 +394,9 @@ impl Track {
         }
 
         let use_average = pet.basis.mode == BasisMode::Average;
-        let checked = link
-            .holdings
+        let checked = holdings
             .as_ref()
-            .map(|watch| watch.checked.borrow().clone())
+            .map(|h| h.watch.checked.borrow().clone())
             .unwrap_or_default();
         let average = checked.average(&symbol);
         if self.average != average {
@@ -394,11 +406,11 @@ impl Track {
             }
             self.average = average;
         }
-        if link.holdings_error != checked.error {
+        if let Some(holdings) = holdings.filter(|h| h.told != checked.error) {
             if self.average == Average::Unknown {
                 notices.extend(checked.error.clone());
             }
-            link.holdings_error = checked.error.clone();
+            holdings.told = checked.error.clone();
         }
         let start = (pet.basis.start_price, pet.basis.currency.as_str());
         let basis = basis::choose(use_average, start, &self.average);
@@ -584,6 +596,7 @@ mod tests {
     use super::*;
     use crate::images::Dirs;
     use crate::settings::test_dir;
+    use crate::source::Brokers;
     use crate::state::{Images, Preview};
     use stockpet_core::behavior::Behavior;
     use stockpet_core::quote::Market;
@@ -595,7 +608,7 @@ mod tests {
             home: dir.clone(),
             settings: dir.clone(),
         };
-        let state = AppState::load(dirs, None);
+        let state = AppState::load(dirs, Brokers::default());
         let engine = Engine::new(&state);
         (dir, state, engine)
     }
@@ -689,8 +702,19 @@ mod tests {
         assert!(status.price.is_none());
         assert!(status.confused);
         assert_eq!(status.info.lines[0], "005930 (토스증권)");
-        assert!(status.info.lines[1].contains("키를 연결하세요"));
+        assert!(status.info.lines[1].contains("토스증권 키를 연결하세요"));
         drop(inner);
+
+        // 평단가만 다른 증권사로 바꿔도 시세 연결은 그대로 둔다.
+        state.lock().settings.pets[0].basis.holdings_provider = Some("kb".into());
+        engine.evaluate(&state);
+        assert_eq!(engine.links.keys().collect::<Vec<_>>(), ["toss"]);
+        let holdings = &engine.holdings["kb"];
+        assert!(holdings
+            .told
+            .as_ref()
+            .unwrap()
+            .contains("KB증권 키를 연결하세요"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

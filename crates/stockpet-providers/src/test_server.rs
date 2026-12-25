@@ -1,4 +1,4 @@
-//! 시험용 가짜 토스 서버. 실제 증권사 서버는 시험에서 부르지 않는다 (설계서 11장).
+//! 시험용 가짜 증권사 서버. 실제 증권사 서버는 시험에서 부르지 않는다 (설계서 11장).
 
 use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,7 @@ pub struct RestRequest {
     pub path: String,
     pub auth: String,
     pub account: String,
+    pub body: String,
 }
 
 pub struct Reply {
@@ -96,7 +97,7 @@ async fn serve(
 ) {
     let mut data = Vec::new();
     let mut chunk = [0; 4096];
-    let (head, length) = loop {
+    let (head, start, length) = loop {
         let Ok(n @ 1..) = socket.read(&mut chunk).await else {
             return;
         };
@@ -105,7 +106,7 @@ async fn serve(
         if let Some(end) = text.find("\r\n\r\n") {
             let head = text[..end].to_string();
             let length: usize = field(&head, "content-length").parse().unwrap_or(0);
-            break (head, end + 4 + length);
+            break (head, end + 4, end + 4 + length);
         }
     };
     while data.len() < length {
@@ -119,6 +120,7 @@ async fn serve(
         path: target.split('?').next().unwrap_or_default().into(),
         auth: field(&head, "authorization"),
         account: field(&head, "x-tossinvest-account"),
+        body: String::from_utf8_lossy(&data[start..]).into_owned(),
     };
     let count = {
         let mut seen = seen.lock().unwrap();

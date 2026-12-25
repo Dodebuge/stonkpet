@@ -9,8 +9,6 @@
 mod client;
 mod market;
 mod stream;
-#[cfg(test)]
-mod test_server;
 
 pub use client::{Account, Credentials, TossClient};
 pub use market::Sessions;
