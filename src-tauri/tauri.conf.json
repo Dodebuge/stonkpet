@@ -16,6 +16,7 @@
         "label": "pet",
         "create": false,
         "url": "index.html",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --renderer-process-limit=1",
         "title": "StockPet",
         "width": 128,
         "height": 128,
@@ -31,6 +32,7 @@
         "label": "bubble",
         "create": false,
         "url": "bubble.html",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --renderer-process-limit=1",
         "title": "StockPet",
         "width": 280,
         "height": 170,
@@ -47,6 +49,7 @@
         "label": "settings",
         "create": false,
         "url": "settings.html",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --renderer-process-limit=1",
         "title": "StockPet 설정",
         "width": 760,
         "height": 720
