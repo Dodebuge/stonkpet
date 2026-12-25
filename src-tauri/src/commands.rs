@@ -2,6 +2,7 @@
 
 use crate::images::CharacterSet;
 use crate::menu::{self, PetMenu};
+use crate::platform;
 use crate::settings::{Character, Settings};
 use crate::source::{guide, KB, TOSS};
 use crate::state::{load_images, next_generation, AppState, Bubble, View};
@@ -42,15 +43,13 @@ pub fn pet_ready(window: WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 pub fn drag_start(window: WebviewWindow, state: State<AppState>) -> Result<(), String> {
-    let fixed = {
-        let mut inner = state.lock();
-        let pet = inner.pet(pet_id(&window)?).ok_or(NO_PET)?;
-        pet.pet.start_drag();
-        pet.pet.is_fixed()
-    };
-    if fixed {
-        return window.start_dragging().map_err(text); // 고정 모드는 OS가 창을 옮긴다
+    if platform::fixed_mode_reason().is_some() {
+        // 창을 직접 옮길 수 없는 환경. OS가 옮기며, 언제 놓았는지는 알 수 없다.
+        return window.start_dragging().map_err(text);
     }
+    let mut inner = state.lock();
+    inner.pet(pet_id(&window)?).ok_or(NO_PET)?.pet.start_drag();
+    drop(inner);
     state.wake_motion();
     Ok(())
 }
