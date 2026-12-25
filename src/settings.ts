@@ -216,6 +216,18 @@ async function inspect() {
 }
 
 /** 키가 등록돼 있는지만 표시한다. 저장된 키는 받아 올 수 없다. */
+/** 앱이 새로 연결한 증권사로 옮긴 것을 편집 중인 설정에도 반영한다. 다른 칸은 그대로 둔다. */
+function useBroker(name: string) {
+  for (const pet of settings.pets) {
+    if (pet.quoteProvider !== "mock") continue;
+    pet.quoteProvider = name;
+    pet.basis.holdingsProvider = null;
+  }
+  if ($("quoteProvider").value !== "mock") return;
+  $("quoteProvider").value = name;
+  $("holdingsProvider").value = "";
+}
+
 async function showToss() {
   const connected = await invoke<boolean>("toss_connected");
   $("tossStatus").textContent = connected ? "키 등록됨" : "연결 안 됨";
@@ -338,8 +350,8 @@ $("tossConnect").addEventListener("click", () =>
     const result = await invoke<string>("connect_toss", keys);
     $("tossId").value = $("tossSecret").value = "";
     await showToss();
-    const hint = $("quoteProvider").value === "toss" ? "" : ". 시세 제공자를 토스증권으로 바꾸고 저장하세요";
-    say(result + hint);
+    useBroker("toss");
+    say(result);
   }),
 );
 $("tossTest").addEventListener("click", () =>
@@ -365,8 +377,8 @@ $("kbConnect").addEventListener("click", () =>
     const result = await invoke<string>("connect_kb", keys);
     $("kbKey").value = $("kbSecret").value = "";
     await showKb();
-    const used = $("quoteProvider").value === "kb" || $("holdingsProvider").value === "kb";
-    say(result + (used ? "" : ". 시세 제공자나 평단가 조회를 KB증권으로 바꾸고 저장하세요"));
+    useBroker("kb");
+    say(result);
   }),
 );
 $("kbTest").addEventListener("click", () =>

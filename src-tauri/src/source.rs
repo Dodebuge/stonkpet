@@ -1,6 +1,6 @@
 //! 설정에 맞는 제공자를 고르고, 제공자 오류를 사용자 안내로 바꾼다.
 
-use crate::settings::{OpenSessions, Settings};
+use crate::settings::{OpenSessions, PetConfig, Settings};
 use crate::vault;
 use std::sync::Arc;
 use stockpet_providers::kb::{KbClient, KbProvider};
@@ -31,6 +31,23 @@ impl Brokers {
         Self {
             toss: toss.map(Arc::new),
             kb: kb.map(Arc::new),
+        }
+    }
+
+    /// 실제로 쓸 증권사. 고른 곳의 키가 없으면 키가 등록된 다른 증권사가 대신한다.
+    pub fn resolve<'a>(&self, provider: &'a str) -> &'a str {
+        match provider {
+            "toss" if self.toss.is_none() && self.kb.is_some() => "kb",
+            "kb" if self.kb.is_none() && self.toss.is_some() => "toss",
+            _ => provider,
+        }
+    }
+
+    /// 시세와 평단가를 실제로 쓸 증권사로 바꾼다.
+    pub fn route(&self, pet: &mut PetConfig) {
+        pet.quote_provider = self.resolve(&pet.quote_provider).into();
+        if let Some(name) = &mut pet.basis.holdings_provider {
+            *name = self.resolve(name).into();
         }
     }
 }
@@ -115,5 +132,35 @@ pub fn guide(label: &str, error: &ProviderError) -> String {
         ProviderError::InvalidResponse | ProviderError::NotReady => {
             format!("{label}의 응답을 이해하지 못했습니다. 잠시 뒤 다시 시도하세요")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stockpet_providers::kb::Credentials;
+
+    /// 키가 하나만 있으면 그 증권사가 시세와 평단가를 모두 맡는다. 모의 시세는 그대로 둔다.
+    #[test]
+    fn the_only_broker_serves_everything() {
+        let keys = Credentials {
+            app_key: "fake".into(),
+            app_secret: "fake".into(),
+        };
+        let none = Brokers::default();
+        let kb = Brokers {
+            kb: Some(Arc::new(KbClient::new(keys).unwrap())),
+            toss: None,
+        };
+        let mut pet = Settings::default().pets.remove(0);
+        kb.route(&mut pet);
+        assert_eq!(pet.quote_provider, "mock");
+        pet.quote_provider = "toss".into();
+        pet.basis.holdings_provider = Some("toss".into());
+        none.route(&mut pet);
+        assert_eq!(pet.quote_provider, "toss");
+        kb.route(&mut pet);
+        assert_eq!(pet.quote_provider, "kb");
+        assert_eq!(pet.holdings_provider(), "kb");
     }
 }

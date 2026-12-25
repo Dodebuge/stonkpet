@@ -62,7 +62,7 @@ impl QuoteProvider for TossProvider {
 
 #[async_trait]
 impl HoldingsProvider for TossProvider {
-    async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
+    async fn average_costs(&self, _market: Market) -> Result<Vec<AverageCost>, ProviderError> {
         self.client.average_costs().await
     }
 }

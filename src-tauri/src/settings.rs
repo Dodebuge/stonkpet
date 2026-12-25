@@ -266,6 +266,17 @@ impl Settings {
         Duration::from_secs(seconds.clamp(1, 60))
     }
 
+    /// 모의 시세를 쓰던 캐릭터를 증권사로 옮긴다. 옮긴 캐릭터가 있으면 `true`.
+    pub fn leave_mock(&mut self, broker: &str) -> bool {
+        let mut moved = false;
+        for pet in self.pets.iter_mut().filter(|p| p.quote_provider == "mock") {
+            pet.quote_provider = broker.into();
+            pet.basis.holdings_provider = None;
+            moved = true;
+        }
+        moved
+    }
+
     /// 모의 시세로 움직일 종목과 기준 가격.
     pub fn mock_symbols(&self) -> Vec<(Symbol, Decimal)> {
         let mock = self.pets.iter().filter(|p| p.quote_provider == "mock");
@@ -307,9 +318,6 @@ impl Settings {
             for name in [quotes, holdings] {
                 if !matches!(name, "mock" | "toss" | "kb") {
                     return Err(format!("지원하지 않는 제공자입니다: {name}"));
-                }
-                if name == "kb" && pet.market != Market::Kr {
-                    return Err("KB증권은 국내 종목만 지원합니다".into());
                 }
             }
             if (quotes == "mock") != (holdings == "mock") {
@@ -444,7 +452,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_values() {
-        let broken: [fn(&mut Settings); 13] = [
+        let broken: [fn(&mut Settings); 12] = [
             |s| s.pets[0].basis.holdings_provider = Some("toss".into()),
             |s| s.schema_version = 2,
             |s| s.pets.push(s.pets[0].clone()), // 같은 id
@@ -462,11 +470,6 @@ mod tests {
             |s| s.pets[0].basis.start_price = Decimal::ZERO,
             |s| s.pets[0].basis.currency = "USD".into(),
             |s| s.pets[0].quote_provider = "other".into(),
-            |s| {
-                s.pets[0].quote_provider = "kb".into(); // 미국 종목
-                s.pets[0].market = Market::Us;
-                s.pets[0].basis.currency = "USD".into();
-            },
             |s| s.characters.clear(),
             |s| s.dream.threshold = Decimal::ZERO,
         ];
@@ -477,6 +480,15 @@ mod tests {
         assert_eq!(mixed.kb_poll().as_secs(), 3);
         mixed.providers = serde_json::json!({ "kb": { "pollSeconds": 0 } });
         assert_eq!(mixed.kb_poll().as_secs(), 1);
+        assert!(!mixed.leave_mock("kb"));
+        assert_eq!(mixed.pets[0].quote_provider, "toss");
+        let mut overseas = Settings::default();
+        overseas.pets[0].market = Market::Us;
+        overseas.pets[0].basis.currency = "USD".into();
+        overseas.pets[0].basis.holdings_provider = Some("mock".into());
+        assert!(overseas.leave_mock("kb"));
+        assert_eq!(overseas.pets[0].holdings_provider(), "kb");
+        assert!(overseas.validate().is_ok());
         assert!(Settings::default().validate().is_ok());
         for change in broken {
             let mut settings = Settings::default();

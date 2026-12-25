@@ -6,13 +6,15 @@
 
 use crate::token::{Issued, Token, TokenStore};
 use crate::ProviderError;
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use reqwest::{header, redirect, StatusCode};
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use stockpet_core::quote::{AverageCost, DailyClose, Market, Quote, Symbol};
 
@@ -20,6 +22,10 @@ const HOST: &str = "https://developer.kbsec.com:32484";
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// 업무 오류 코드 "조회할 자료가 없습니다".
 const NO_DATA: &str = "1861";
+/// 미국 거래소 코드(`krx_cd`). 종목이 어디에 있는지 알려 주는 조회가 없어 차례로 찾는다.
+const US_EXCHANGES: [&str; 3] = ["NAS", "NYS", "AMX"];
+/// 해외 잔고를 이어서 조회하는 최대 횟수.
+const MAX_PAGES: usize = 20;
 
 /// 발급받은 키. 계좌는 키에 묶여 있어 따로 고르지 않는다.
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,15 +50,24 @@ enum Endpoint {
     Candles,
     /// 잔고현황 조회(체결기준).
     Holdings,
+    /// 해외주식 현재가. 최대 15분 지연된 값이다.
+    UsPrice,
+    /// 해외주식 차트. 일봉만 쓴다. 종목명도 함께 온다.
+    UsCandles,
+    /// 해외주식 잔고평가조회.
+    UsHoldings,
 }
 
 impl Endpoint {
     #[cfg(test)]
-    const ALL: [Endpoint; 4] = [
+    const ALL: [Endpoint; 7] = [
         Endpoint::Token,
         Endpoint::Price,
         Endpoint::Candles,
         Endpoint::Holdings,
+        Endpoint::UsPrice,
+        Endpoint::UsCandles,
+        Endpoint::UsHoldings,
     ];
 
     fn path(self) -> &'static str {
@@ -61,6 +76,9 @@ impl Endpoint {
             Endpoint::Price => "/api/v1/ivu10140",
             Endpoint::Candles => "/api/v1/ivs11560",
             Endpoint::Holdings => "/api/v1/ssqm2952",
+            Endpoint::UsPrice => "/api/v1/gss10030",
+            Endpoint::UsCandles => "/api/v1/gsc10060",
+            Endpoint::UsHoldings => "/api/v1/spqm2226",
         }
     }
 }
@@ -78,6 +96,8 @@ pub struct KbClient {
     credentials: Credentials,
     host: String,
     token: TokenStore,
+    /// 찾아낸 미국 종목의 거래소.
+    us_exchanges: Mutex<HashMap<String, &'static str>>,
 }
 
 impl fmt::Debug for KbClient {
@@ -118,17 +138,35 @@ struct PriceBody {
     indx_nm: String,
 }
 
+/// 다른 거래소의 종목이면 값이 비어 올 수 있다.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UsPriceBody {
+    now_prc_p4: String,
+    /// 이 가격의 한국 시각. `20260622`, `15270000`(1/100초까지).
+    kor_dt: String,
+    kor_tm: String,
+}
+
+/// 국내와 해외 일봉은 가격 필드 이름만 다르다.
 #[derive(Deserialize)]
 struct CandlesBody {
     out2: Vec<Candle>,
+    #[serde(default)]
+    hngl_is_nm: String,
+    #[serde(default)]
+    eng_is_nm: String,
 }
 
 #[derive(Deserialize)]
 struct Candle {
     dt: String,
-    hgh_prc_p2: String,
-    lw_prc_p2: String,
-    cls_prc_p2: String,
+    #[serde(rename = "hgh_prc_p2", alias = "hgh_prc_p4")]
+    high: String,
+    #[serde(rename = "lw_prc_p2", alias = "lw_prc_p4")]
+    low: String,
+    #[serde(rename = "cls_prc_p2", alias = "cls_prc_p4")]
+    close: String,
     vlm: String,
 }
 
@@ -149,6 +187,24 @@ struct Holding {
     /// 소수점으로 보유한 정산수량.
     ec_q_p6: String,
     byng_avr_prc: String,
+}
+
+#[derive(Deserialize)]
+struct UsHoldingsBody {
+    /// 비어 있으면 마지막 쪽이다.
+    #[serde(default)]
+    nxt_key: String,
+    #[serde(rename = "Record2")]
+    records: Vec<UsHolding>,
+}
+
+#[derive(Deserialize)]
+struct UsHolding {
+    is_cd: String,
+    /// 거래소 코드. 미국 외 시장도 섞여 온다.
+    mkt_clsf: String,
+    frgn_hld_q_p6: String,
+    byng_avr_prc_p4: String,
 }
 
 /// 요청이 실패한 이유.
@@ -208,6 +264,7 @@ impl KbClient {
             credentials,
             host,
             token: TokenStore::default(),
+            us_exchanges: Mutex::default(),
         })
     }
 
@@ -220,7 +277,7 @@ impl KbClient {
         self.price(&samsung).await.map(|_| ())
     }
 
-    /// KRX 현재가. 설정 화면의 "현재가로 채우기"가 쓴다.
+    /// 정규 거래소의 현재가. 설정 화면의 "현재가로 채우기"가 쓴다.
     pub async fn price(&self, symbol: &Symbol) -> Result<Quote, ProviderError> {
         self.quote(symbol, Exchange::Krx).await
     }
@@ -230,6 +287,9 @@ impl KbClient {
         symbol: &Symbol,
         exchange: Exchange,
     ) -> Result<Quote, ProviderError> {
+        if symbol.market == Market::Us {
+            return Ok(self.us_quote(symbol).await?.1);
+        }
         let price = number(&self.price_body(symbol, exchange).await?.now_prc)?;
         if price <= Decimal::ZERO {
             return Err(ProviderError::UnknownSymbol);
@@ -243,7 +303,65 @@ impl KbClient {
         })
     }
 
+    /// 미국 종목의 거래소와 현재가.
+    async fn us_quote(&self, symbol: &Symbol) -> Result<(&'static str, Quote), ProviderError> {
+        let known = self.us_exchanges().get(&symbol.code).copied();
+        let candidates = US_EXCHANGES.into_iter();
+        for exchange in candidates.filter(|x| known.is_none_or(|k| k == *x)) {
+            let query = json!({ "krx_cd": exchange, "is_cd": symbol.code });
+            let body: UsPriceBody = match self.query(Endpoint::UsPrice, query).await {
+                Err(Failure::Business(_)) => continue, // 이 거래소에 없는 종목
+                result => result?,
+            };
+            let price = number(&body.now_prc_p4)?;
+            if price <= Decimal::ZERO {
+                continue;
+            }
+            self.us_exchanges().insert(symbol.code.clone(), exchange);
+            let quote = Quote {
+                symbol: symbol.clone(),
+                price,
+                currency: symbol.market.currency().into(),
+                at: korean_time(&body.kor_dt, &body.kor_tm).unwrap_or_else(Utc::now),
+            };
+            return Ok((exchange, quote));
+        }
+        Err(ProviderError::UnknownSymbol)
+    }
+
+    fn us_exchanges(&self) -> std::sync::MutexGuard<'_, HashMap<String, &'static str>> {
+        let lock = self.us_exchanges.lock();
+        lock.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn us_candles(
+        &self,
+        symbol: &Symbol,
+        until: NaiveDate,
+        count: usize,
+    ) -> Result<CandlesBody, ProviderError> {
+        let (exchange, _) = self.us_quote(symbol).await?;
+        let query = json!({
+            "krx_cd": exchange,
+            "is_cd": symbol.code,
+            "chrt_clsf": "3", // 일봉
+            "bndl": "",
+            "mdfy_stk_prc_use_f": "1", // 수정주가
+            "rcrd_c": count.to_string(),
+            "srch_strt_dy": until.format("%Y%m%d").to_string(), // 이 날부터 과거로
+            "clsf": "1",
+        });
+        Ok(self.query(Endpoint::UsCandles, query).await?)
+    }
+
     pub(super) async fn name(&self, symbol: &Symbol) -> Result<Option<String>, ProviderError> {
+        if symbol.market == Market::Us {
+            let today = Utc::now().date_naive();
+            let body = self.us_candles(symbol, today, 1).await?;
+            let names = [body.hngl_is_nm, body.eng_is_nm];
+            let mut names = names.iter().map(|name| name.trim());
+            return Ok(names.find(|name| !name.is_empty()).map(Into::into));
+        }
         let body = self.price_body(symbol, Exchange::Krx).await?;
         let name = body.is_nm.trim();
         Ok((!name.is_empty()).then(|| name.into()))
@@ -254,9 +372,6 @@ impl KbClient {
         symbol: &Symbol,
         exchange: Exchange,
     ) -> Result<PriceBody, ProviderError> {
-        if symbol.market != Market::Kr {
-            return Err(ProviderError::UnknownSymbol);
-        }
         let excg_clsf = match exchange {
             Exchange::All => "0",
             Exchange::Krx => "1",
@@ -269,32 +384,22 @@ impl KbClient {
         }
     }
 
-    /// 최근 일봉의 종가를 최신순으로 돌려준다. 거래가 없던 날은 뺀다.
+    /// `today`(현지 날짜)까지의 일봉 종가를 최신순으로 돌려준다. 거래가 없던 날은 뺀다.
     pub(super) async fn closes(
         &self,
         symbol: &Symbol,
+        today: NaiveDate,
         count: usize,
     ) -> Result<Vec<DailyClose>, ProviderError> {
-        let market = self.price_body(symbol, Exchange::Krx).await?;
-        let kosdaq = [&market.mkt_clsf_nm, &market.indx_nm]
-            .iter()
-            .any(|name| name.contains("KOSDAQ") || name.contains("코스닥"));
-        let query = json!({
-            "info_ccd": "2", // 수정주가
-            "mkt_clsf": if kosdaq { "1" } else { "0" },
-            "chrt_clsf": "D",
-            "minute_tck_indx": "",
-            "is_cd": symbol.code,
-            "inq_clsf": "2", // 건수로 조회
-            "strt_dy": "",
-            "inq_cnt": count.to_string(),
-        });
-        let body: CandlesBody = self.query(Endpoint::Candles, query).await?;
+        let body = match symbol.market {
+            Market::Kr => self.kr_candles(symbol, count).await?,
+            Market::Us => self.us_candles(symbol, today, count).await?,
+        };
         let mut closes = Vec::new();
         for candle in &body.out2 {
-            let close = number(&candle.cls_prc_p2)?;
+            let close = number(&candle.close)?;
             // KB 서버는 드물게 필드가 밀린 일봉을 보낸다. 섞여 있으면 전체를 버리고 다시 받는다.
-            if !(number(&candle.lw_prc_p2)?..=number(&candle.hgh_prc_p2)?).contains(&close)
+            if !(number(&candle.low)?..=number(&candle.high)?).contains(&close)
                 || close <= Decimal::ZERO
             {
                 return Err(ProviderError::InvalidResponse);
@@ -312,8 +417,75 @@ impl KbClient {
         Ok(closes)
     }
 
-    /// 키에 연결된 계좌의 국내 종목 평단가.
-    pub(super) async fn average_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
+    async fn kr_candles(
+        &self,
+        symbol: &Symbol,
+        count: usize,
+    ) -> Result<CandlesBody, ProviderError> {
+        let market = self.price_body(symbol, Exchange::Krx).await?;
+        let kosdaq = [&market.mkt_clsf_nm, &market.indx_nm]
+            .iter()
+            .any(|name| name.contains("KOSDAQ") || name.contains("코스닥"));
+        let query = json!({
+            "info_ccd": "2", // 수정주가
+            "mkt_clsf": if kosdaq { "1" } else { "0" },
+            "chrt_clsf": "D",
+            "minute_tck_indx": "",
+            "is_cd": symbol.code,
+            "inq_clsf": "2", // 건수로 조회
+            "strt_dy": "",
+            "inq_cnt": count.to_string(),
+        });
+        Ok(self.query(Endpoint::Candles, query).await?)
+    }
+
+    /// 키에 연결된 계좌의 평단가.
+    pub(super) async fn average_costs(
+        &self,
+        market: Market,
+    ) -> Result<Vec<AverageCost>, ProviderError> {
+        match market {
+            Market::Kr => self.kr_costs().await,
+            Market::Us => self.us_costs().await,
+        }
+    }
+
+    async fn us_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
+        let mut held = Vec::new();
+        let mut key = String::new();
+        for _ in 0..MAX_PAGES {
+            let query = json!({
+                "std_crncy_f": "1", // 외화 기준
+                "exch_r_aplc_f": "1",
+                "fee_clsf": "",
+                "cn_f": "",
+                "nxt_key": key,
+            });
+            let body: UsHoldingsBody = match self.query(Endpoint::UsHoldings, query).await {
+                Err(Failure::Business(code)) if code == NO_DATA => return Ok(costs(held)),
+                result => result?,
+            };
+            for row in &body.records {
+                if US_EXCHANGES.contains(&row.mkt_clsf.trim()) {
+                    let (price, quantity) = (&row.byng_avr_prc_p4, &row.frgn_hld_q_p6);
+                    let (price, quantity) = (number(price)?, number(quantity)?);
+                    hold(&mut held, Market::Us, row.is_cd.trim(), price, quantity);
+                }
+            }
+            let next = body.nxt_key.trim();
+            if next.is_empty() {
+                return Ok(costs(held));
+            }
+            if next == key {
+                break; // 같은 쪽이 되풀이된다
+            }
+            key = next.into();
+        }
+        // 일부만 받았으면 빠진 종목을 "보유하지 않음"으로 잘못 알리게 된다.
+        Err(ProviderError::InvalidResponse)
+    }
+
+    async fn kr_costs(&self) -> Result<Vec<AverageCost>, ProviderError> {
         let query = json!({ "excg_mktpr_ccd": "" });
         let body: HoldingsBody = match self.query(Endpoint::Holdings, query).await {
             Err(Failure::Business(code)) if code == NO_DATA => return Ok(Vec::new()),
@@ -323,11 +495,11 @@ impl KbClient {
         if number(&body.tl_data_cnt)? != Decimal::from(body.records.len()) {
             return Err(ProviderError::InvalidResponse);
         }
-        let mut held: Vec<(AverageCost, Decimal)> = Vec::new();
+        let mut held = Vec::new();
         for row in &body.records {
             let quantity = number(&row.ec_q)?.max(number(&row.ec_q_p6)?);
-            if !matches!(row.crncy_cd.trim(), "" | "KRW") || quantity <= Decimal::ZERO {
-                continue;
+            if !matches!(row.crncy_cd.trim(), "" | "KRW") {
+                continue; // 해외 종목도 섞여 온다
             }
             let price = number(&row.byng_avr_prc)?;
             // "A005930"처럼 종류를 나타내는 글자가 앞에 붙는다.
@@ -336,27 +508,9 @@ impl KbClient {
                 7 => code.get(1..).unwrap_or(code),
                 _ => code,
             };
-            match held.iter_mut().find(|(cost, _)| cost.symbol.code == code) {
-                // 현금과 융자로 나눠 산 종목은 줄이 나뉜다.
-                Some((cost, total)) => {
-                    let sum = cost.average_price * *total + price * quantity;
-                    *total += quantity;
-                    cost.average_price = sum / *total;
-                }
-                None => held.push((
-                    AverageCost {
-                        symbol: Symbol {
-                            market: Market::Kr,
-                            code: code.into(),
-                        },
-                        average_price: price,
-                        currency: Market::Kr.currency().into(),
-                    },
-                    quantity,
-                )),
-            }
+            hold(&mut held, Market::Kr, code, price, quantity);
         }
-        Ok(held.into_iter().map(|(cost, _)| cost).collect())
+        Ok(costs(held))
     }
 
     /// 조회한다. 토큰이 거절되면 새로 받아 다시 시도하고, 반복되면 멈춘다.
@@ -421,6 +575,48 @@ impl KbClient {
         let body = reply.unwrap_or_default().data_body;
         serde_json::from_value(body).map_err(|_| Failure::Invalid)
     }
+}
+
+/// 보유 종목 한 줄을 더한다. 현금과 융자, 온주와 소수점으로 나뉜 줄은 수량으로 가중 평균한다.
+fn hold(
+    held: &mut Vec<(AverageCost, Decimal)>,
+    market: Market,
+    code: &str,
+    price: Decimal,
+    quantity: Decimal,
+) {
+    if quantity <= Decimal::ZERO {
+        return;
+    }
+    match held.iter_mut().find(|(cost, _)| cost.symbol.code == code) {
+        Some((cost, total)) => {
+            let sum = cost.average_price * *total + price * quantity;
+            *total += quantity;
+            cost.average_price = sum / *total;
+        }
+        None => held.push((
+            AverageCost {
+                symbol: Symbol {
+                    market,
+                    code: code.into(),
+                },
+                average_price: price,
+                currency: market.currency().into(),
+            },
+            quantity,
+        )),
+    }
+}
+
+fn costs(held: Vec<(AverageCost, Decimal)>) -> Vec<AverageCost> {
+    held.into_iter().map(|(cost, _)| cost).collect()
+}
+
+/// `20260622`, `15270000` 모양의 한국 시각. 읽을 수 없으면 `None`.
+fn korean_time(date: &str, time: &str) -> Option<DateTime<Utc>> {
+    let text = format!("{}{}", date.trim(), time.trim().get(..6)?);
+    let local = NaiveDateTime::parse_from_str(&text, "%Y%m%d%H%M%S").ok()?;
+    Some((local - TimeDelta::hours(9)).and_utc())
 }
 
 /// 토큰을 받다가 생긴 오류. 업무 오류와 섞이지 않게 옮긴다.
@@ -513,7 +709,7 @@ pub(super) mod tests {
         .await
     }
 
-    /// 10장: 토큰 발급과 정해 둔 조회 세 가지 외의 주소가 없어야 한다.
+    /// 10장: 토큰 발급과 정해 둔 조회 여섯 가지 외의 주소가 없어야 한다.
     #[test]
     fn endpoints_are_read_only() {
         let paths = Endpoint::ALL.map(Endpoint::path);
@@ -523,7 +719,10 @@ pub(super) mod tests {
                 "/oauth2/token",
                 "/api/v1/ivu10140",
                 "/api/v1/ivs11560",
-                "/api/v1/ssqm2952"
+                "/api/v1/ssqm2952",
+                "/api/v1/gss10030",
+                "/api/v1/gsc10060",
+                "/api/v1/spqm2226"
             ]
         );
     }
@@ -629,7 +828,7 @@ pub(super) mod tests {
             {"is_cd":"AAPL","crncy_cd":"USD","ec_q":"000000000000002","ec_q_p6":"","byng_avr_prc":"0000000000155.30"}]}"#;
         let server = replying(|_| ok(ROWS)).await;
         let costs = KbClient::for_test(server.url())
-            .average_costs()
+            .average_costs(Market::Kr)
             .await
             .unwrap();
         let seen: Vec<(&str, Decimal)> = costs
@@ -650,7 +849,9 @@ pub(super) mod tests {
     async fn failure_is_not_an_empty_account() {
         let costs = |reply: fn() -> Reply| async move {
             let server = replying(move |_| reply()).await;
-            KbClient::for_test(server.url()).average_costs().await
+            KbClient::for_test(server.url())
+                .average_costs(Market::Kr)
+                .await
         };
         let empty = costs(|| ok(r#"{"tl_data_cnt":"0000","Record1":[]}"#)).await;
         assert!(empty.unwrap().is_empty());
@@ -685,7 +886,7 @@ pub(super) mod tests {
         })
         .await;
         let closes = KbClient::for_test(server.url())
-            .closes(&samsung(), 5)
+            .closes(&samsung(), NaiveDate::MAX, 5)
             .await
             .unwrap();
         assert_eq!(closes.len(), 1);
@@ -700,7 +901,85 @@ pub(super) mod tests {
             })
         })
         .await;
-        let result = KbClient::for_test(server.url()).closes(&samsung(), 5).await;
+        let client = KbClient::for_test(server.url());
+        let result = client.closes(&samsung(), NaiveDate::MAX, 5).await;
         assert!(matches!(result, Err(ProviderError::InvalidResponse)));
+    }
+
+    pub fn us(code: &str) -> Symbol {
+        Symbol {
+            market: Market::Us,
+            code: code.into(),
+        }
+    }
+
+    /// 거래소를 차례로 찾고, 찾은 뒤에는 그 거래소만 조회한다.
+    #[tokio::test]
+    async fn us_symbol_is_found_on_its_exchange() {
+        const PRICE: &str =
+            r#"{"now_prc_p4":"  209.6500","kor_dt":"20260622","kor_tm":"15270000"}"#;
+        const CANDLES: &str = r#"{"hngl_is_nm":"  ","eng_is_nm":"SPDR ","out2":[
+            {"dt":"20260622","hgh_prc_p4":" 211.0","lw_prc_p4":" 206.0","cls_prc_p4":" 209.65","vlm":"10"},
+            {"dt":"20260618","hgh_prc_p4":" 211.3900","lw_prc_p4":" 206.5000","cls_prc_p4":" 210.6900","vlm":"241272013"}]}"#;
+        let server = replying(|body| match body {
+            _ if body.contains(r#""is_cd":"NOPE""#) => failed("200", "B", "0001"),
+            _ if body.contains(r#""krx_cd":"NAS""#) => failed("200", "B", "0001"),
+            _ if body.contains(r#""krx_cd":"NYS""#) => ok(r#"{"now_prc_p4":" 0.0000"}"#),
+            _ if body.contains("chrt_clsf") => ok(CANDLES),
+            _ => ok(PRICE),
+        })
+        .await;
+        let client = KbClient::for_test(server.url());
+        let quote = client.price(&us("SPY")).await.unwrap();
+        assert_eq!(quote.price, Decimal::new(20_965, 2));
+        assert_eq!(quote.currency, "USD");
+        assert_eq!(quote.at.to_rfc3339(), "2026-06-22T06:27:00+00:00");
+        assert_eq!(server.paths().len(), 4); // 토큰과 거래소 세 곳
+        client.price(&us("SPY")).await.unwrap();
+        assert_eq!(server.paths().len(), 5);
+        let name = client.name(&us("SPY")).await.unwrap();
+        assert_eq!(name.as_deref(), Some("SPDR"));
+        let day = NaiveDate::from_ymd_opt(2026, 6, 22).unwrap();
+        let closes = client.closes(&us("SPY"), day, 5).await.unwrap();
+        assert_eq!(closes[1].close, Decimal::new(21_069, 2));
+        let result = client.price(&us("NOPE")).await;
+        assert!(matches!(result, Err(ProviderError::UnknownSymbol)));
+    }
+
+    #[tokio::test]
+    async fn us_holdings_follow_pages_and_merge_fractions() {
+        let row = |code: &str, market: &str, quantity: &str, price: &str| {
+            format!(
+                r#"{{"is_cd":"{code} ","mkt_clsf":"{market}","frgn_hld_q_p6":"{quantity}","byng_avr_prc_p4":"{price}"}}"#
+            )
+        };
+        let first = format!(
+            r#"{{"nxt_key":"K2 ","Record2":[{},{}]}}"#,
+            row("LRCX", "NAS", "0000003.000000", "000100.0000"),
+            row("00700", "HKS", "0000001.000000", "000400.0000")
+        );
+        let second = format!(
+            r#"{{"nxt_key":"  ","Record2":[{}]}}"#,
+            row("LRCX", "NAS", "0000001.000000", "000200.0000")
+        );
+        let server = replying(move |body| {
+            ok(if body.contains(r#""nxt_key":"K2""#) {
+                &second
+            } else {
+                &first
+            })
+        })
+        .await;
+        let client = KbClient::for_test(server.url());
+        let costs = client.average_costs(Market::Us).await.unwrap();
+        assert_eq!(costs.len(), 1);
+        assert_eq!(costs[0].symbol, us("LRCX"));
+        assert_eq!(costs[0].average_price, Decimal::from(125));
+        assert_eq!(costs[0].currency, "USD");
+
+        // 끝까지 받지 못하면 실패로 본다.
+        let server = replying(|_| ok(r#"{"nxt_key":"same","Record2":[]}"#)).await;
+        let client = KbClient::for_test(server.url());
+        assert!(client.average_costs(Market::Us).await.is_err());
     }
 }

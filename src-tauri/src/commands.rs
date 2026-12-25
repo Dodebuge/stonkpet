@@ -202,6 +202,7 @@ pub async fn current_price(
             market,
             code: symbol,
         };
+        let provider = state.lock().brokers.resolve(&provider).to_owned();
         let quote = if provider == "kb" {
             let client = kb_client(&state)?;
             client.price(&symbol).await.map_err(|e| guide(KB, &e))?
@@ -223,6 +224,27 @@ pub async fn current_price(
 
 // 증권사 키는 웹뷰에서 한 번 받기만 한다. 저장된 키를 돌려주는 명령은 만들지 않는다.
 
+/// 새로 연결한 증권사로 바로 시세를 받도록, 모의 시세를 쓰던 캐릭터를 옮겨 저장한다.
+fn use_broker(app: &AppHandle, broker: &str, label: &str, saved: Result<(), String>) -> String {
+    let state = app.state::<AppState>();
+    let mut text = match saved {
+        Ok(()) => format!("{label}에 연결했습니다"),
+        Err(e) => format!("연결했지만 {e}. 앱을 다시 켜면 키를 다시 입력해야 합니다"),
+    };
+    let mut settings = state.lock().settings.clone();
+    if settings.leave_mock(broker) {
+        match settings.save(&state.settings_path) {
+            Ok(()) => {
+                state.lock().settings = settings;
+                menu::sync(app);
+                text += ". 모의 시세를 쓰던 캐릭터도 이 증권사로 바꿨습니다. 시작가를 확인하세요";
+            }
+            Err(e) => text += &format!(". 시세 제공자는 바꾸지 못했습니다: {e}"),
+        }
+    }
+    text
+}
+
 fn toss_client(state: &AppState) -> Result<Arc<TossClient>, String> {
     let client = state.lock().brokers.toss.clone();
     client.ok_or_else(|| "토스증권 키를 먼저 연결하세요".into())
@@ -239,6 +261,7 @@ pub fn toss_connected(state: State<AppState>) -> bool {
 pub async fn connect_toss(
     client_id: String,
     client_secret: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let keys = Credentials {
@@ -257,10 +280,7 @@ pub async fn connect_toss(
         inner.brokers.toss = Some(Arc::new(client));
         inner.restart_brokers = true;
     }
-    Ok(match saved {
-        Ok(()) => "토스증권에 연결했습니다".into(),
-        Err(e) => format!("연결했지만 {e}. 앱을 다시 켜면 키를 다시 입력해야 합니다"),
-    })
+    Ok(use_broker(&app, "toss", TOSS, saved))
 }
 
 /// 저장된 키로 접속해 본다. 성공하면 멈춰 있던 시세도 다시 받는다.
@@ -336,6 +356,7 @@ pub fn kb_connected(state: State<AppState>) -> bool {
 pub async fn connect_kb(
     app_key: String,
     app_secret: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let keys = kb::Credentials {
@@ -353,10 +374,7 @@ pub async fn connect_kb(
         inner.brokers.kb = Some(Arc::new(client));
         inner.restart_brokers = true;
     }
-    Ok(match saved {
-        Ok(()) => "KB증권에 연결했습니다".into(),
-        Err(e) => format!("연결했지만 {e}. 앱을 다시 켜면 키를 다시 입력해야 합니다"),
-    })
+    Ok(use_broker(&app, "kb", KB, saved))
 }
 
 /// 저장된 키로 접속해 본다. 성공하면 멈춰 있던 시세도 다시 받는다.

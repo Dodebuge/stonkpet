@@ -25,7 +25,7 @@ use stockpet_core::basis::{self, Average, Basis, Kind};
 use stockpet_core::dream::{resolve, Dream, DreamBasis, DreamKeeper};
 use stockpet_core::format;
 use stockpet_core::mood::Mood;
-use stockpet_core::quote::{quote_change, DailyClose, Quote, Symbol};
+use stockpet_core::quote::{quote_change, DailyClose, Market, Quote, Symbol};
 use stockpet_providers::{ConnectionState, ProviderError, ProviderEvent};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, watch};
@@ -214,7 +214,7 @@ impl Track {
 
 struct Engine {
     links: HashMap<String, Link>,
-    holdings: HashMap<String, Holdings>,
+    holdings: HashMap<(String, Market), Holdings>,
     tracks: HashMap<String, Track>,
     split: SplitWatch,
 }
@@ -236,7 +236,7 @@ fn notify(state: &AppState, provider: &str, symbol: &Symbol, text: &str) {
         .settings
         .pets
         .iter()
-        .filter(|p| p.quote_provider == provider && p.symbol() == *symbol)
+        .filter(|p| inner.brokers.resolve(&p.quote_provider) == provider && p.symbol() == *symbol)
         .map(|p| p.id.clone())
         .collect();
     for id in ids {
@@ -257,17 +257,18 @@ impl Engine {
     }
 
     fn evaluate(&mut self, state: &AppState) {
-        let (settings, resets, brokers) = {
+        let (mut settings, resets, brokers) = {
             let mut inner = state.lock();
             if std::mem::take(&mut inner.restart_brokers) {
                 self.links.retain(|name, _| name == "mock");
-                self.holdings.retain(|name, _| name == "mock");
+                self.holdings.retain(|(name, _), _| name == "mock");
                 self.tracks.retain(|_, track| track.provider == "mock");
             }
             let taken = |p: &mut PetState| (p.id.clone(), std::mem::take(&mut p.reset));
             let resets: HashMap<String, bool> = inner.pets.iter_mut().map(taken).collect();
             (inner.settings.clone(), resets, inner.brokers.clone())
         };
+        settings.pets.iter_mut().for_each(|p| brokers.route(p));
         self.links
             .retain(|name, _| settings.pets.iter().any(|p| p.quote_provider == *name));
         self.tracks
@@ -283,14 +284,14 @@ impl Engine {
             self.links.insert(name.clone(), link);
         }
         self.holdings
-            .retain(|name, _| needs_holdings(&settings, name));
+            .retain(|(name, market), _| needs_holdings(&settings, name, *market));
         for pet in &settings.pets {
-            let name = pet.holdings_provider();
-            if needs_holdings(&settings, name) && !self.holdings.contains_key(name) {
-                let source = source::select(name, &settings, &state.mock, &brokers);
-                let watch = HoldingsWatch::start(source, state.refresh_holdings.subscribe());
-                let holdings = Holdings { watch, told: None };
-                self.holdings.insert(name.into(), holdings);
+            let key = (pet.holdings_provider().to_owned(), pet.market);
+            if needs_holdings(&settings, &key.0, key.1) && !self.holdings.contains_key(&key) {
+                let source = source::select(&key.0, &settings, &state.mock, &brokers);
+                let refresh = state.refresh_holdings.subscribe();
+                let watch = HoldingsWatch::start(source, pet.market, refresh);
+                self.holdings.insert(key, Holdings { watch, told: None });
             }
         }
         for (name, link) in &mut self.links {
@@ -316,7 +317,9 @@ impl Engine {
                 track.mood_known = false;
                 track.dream.reset();
             }
-            let holdings = self.holdings.get_mut(pet.holdings_provider());
+            let holdings = self
+                .holdings
+                .get_mut(&(pet.holdings_provider().to_owned(), pet.market));
             track.evaluate(state, &settings, pet, link, holdings);
         }
     }
@@ -338,12 +341,14 @@ fn symbols_of(settings: &Settings, provider: &str) -> Vec<Symbol> {
     out
 }
 
-/// 이 제공자의 평단가를 쓰는 캐릭터가 있는지.
-fn needs_holdings(settings: &Settings, provider: &str) -> bool {
+/// 이 제공자에서 이 시장의 평단가를 쓰는 캐릭터가 있는지.
+fn needs_holdings(settings: &Settings, provider: &str, market: Market) -> bool {
     let always = settings.dream.basis == DreamBasis::Average;
     let mut pets = settings.pets.iter();
     pets.any(|p| {
-        p.holdings_provider() == provider && (always || p.basis.mode == BasisMode::Average)
+        p.holdings_provider() == provider
+            && p.market == market
+            && (always || p.basis.mode == BasisMode::Average)
     })
 }
 
@@ -709,7 +714,7 @@ mod tests {
         state.lock().settings.pets[0].basis.holdings_provider = Some("kb".into());
         engine.evaluate(&state);
         assert_eq!(engine.links.keys().collect::<Vec<_>>(), ["toss"]);
-        let holdings = &engine.holdings["kb"];
+        let holdings = &engine.holdings[&("kb".into(), Market::Kr)];
         assert!(holdings
             .told
             .as_ref()
