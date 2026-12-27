@@ -207,7 +207,11 @@ fn step(
     }
     if !dragging {
         let want = do_not_disturb || over.map_or(shown.ignoring && cursor.is_some(), |on| !on);
-        if want != shown.ignoring && window.set_ignore_cursor_events(want).is_ok() {
+        // Linux에서는 표시한 적 없는 창에 클릭 통과를 설정하면 tao가 패닉하므로 표시된 뒤에 한다.
+        if want != shown.ignoring
+            && window.is_visible().unwrap_or(false)
+            && window.set_ignore_cursor_events(want).is_ok()
+        {
             shown.ignoring = want;
         }
     }

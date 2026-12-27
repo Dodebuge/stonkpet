@@ -74,8 +74,9 @@ pub async fn pet_menu(window: WebviewWindow, shown: State<'_, PetMenu>) -> Resul
 /// 말풍선 창을 표시하고, 미뤄 둔 시작 알림이 있으면 보여 준다.
 #[tauri::command]
 pub fn bubble_ready(window: WebviewWindow, state: State<AppState>) -> Result<(), String> {
-    window.set_ignore_cursor_events(true).map_err(text)?;
+    // Linux에서는 표시한 적 없는 창에 클릭 통과를 설정하면 tao가 패닉하므로 먼저 표시한다.
     window.show().map_err(text)?;
+    window.set_ignore_cursor_events(true).map_err(text)?;
     let mut inner = state.lock();
     let lines = std::mem::take(&mut inner.startup);
     if !lines.is_empty() {
