@@ -47,6 +47,9 @@ pub struct PetConfig {
     pub character: String,
     pub quote_provider: String,
     pub basis: Basis,
+    /// 고정 모드에서 처음 놓을 자리. 작업 영역의 [가로, 세로] 백분율(0~100)이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_position: Option<(u8, u8)>,
 }
 
 impl PetConfig {
@@ -239,6 +242,7 @@ impl Default for Settings {
                     currency: "KRW".into(),
                     holdings_provider: None,
                 },
+                fixed_position: None,
             }],
             mood: MoodClassifier::default(),
             dream: DreamConfig::default(),
@@ -328,6 +332,9 @@ impl Settings {
             }
             if pet.basis.currency != pet.market.currency() {
                 return Err("시작가의 통화가 종목의 거래 통화와 다릅니다".into());
+            }
+            if pet.fixed_position.is_some_and(|(x, y)| x > 100 || y > 100) {
+                return Err("고정 위치는 0~100이어야 합니다".into());
             }
             if !self.characters.contains_key(&pet.character) {
                 return Err(format!("캐릭터 설정이 없습니다: {}", pet.character));
@@ -449,6 +456,7 @@ mod tests {
 
         let mut settings = Settings::default();
         settings.pets[0].basis.start_price = Decimal::new(123_456, 1);
+        settings.pets[0].fixed_position = Some((0, 100));
         settings.save(&path).unwrap();
         settings.save(&path).unwrap(); // 이미 있는 파일도 교체된다
         assert_eq!(Settings::load(&path), (settings.clone(), None));
@@ -480,7 +488,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_values() {
-        let broken: [fn(&mut Settings); 12] = [
+        let broken: [fn(&mut Settings); 13] = [
             |s| s.pets[0].basis.holdings_provider = Some("toss".into()),
             |s| s.schema_version = 2,
             |s| s.pets.push(s.pets[0].clone()), // 같은 id
@@ -500,6 +508,7 @@ mod tests {
             |s| s.pets[0].quote_provider = "other".into(),
             |s| s.characters.clear(),
             |s| s.dream.threshold = Decimal::ZERO,
+            |s| s.pets[0].fixed_position = Some((0, 101)),
         ];
         let mut mixed = Settings::default();
         mixed.pets[0].quote_provider = "toss".into();

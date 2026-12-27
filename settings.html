@@ -29,6 +29,11 @@
         </label>
         <label>시작가 <input id="startPrice" required inputmode="decimal" pattern="[0-9]+(\.[0-9]+)?" /></label>
         <button type="button" id="fillPrice">현재가로 채우기</button>
+        <p>
+          <label>고정 위치 가로(%) <input id="fixedX" type="number" min="0" max="100" /></label>
+          <label>세로(%) <input id="fixedY" type="number" min="0" max="100" /></label>
+        </p>
+        <p class="note">고정 위치는 배치가 "고정 모드"일 때 처음 놓을 자리입니다. 가로 0은 왼쪽, 100은 오른쪽, 세로 0은 위, 100은 아래입니다. 비워 두면 OS가 정합니다.</p>
         <p class="note">평단가 기준이면 연결한 계좌에서 5분마다 조회합니다. 보유하지 않은 종목이면 시작가를 씁니다. 수수료와 세금은 반영하지 않습니다.</p>
       </fieldset>
 

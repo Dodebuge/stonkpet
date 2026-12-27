@@ -35,6 +35,18 @@ impl Bounds {
     }
 }
 
+/// 작업 영역 안에서 가로, 세로 백분율에 해당하는 창 위치. (0, 0)은 왼쪽 위, (100, 100)은
+/// 오른쪽 아래에 창이 꼭 맞는 자리다.
+pub fn percent_pos(area_pos: Point, area_size: Point, window: Point, percent: (u8, u8)) -> Point {
+    let along = |pos: f64, area: f64, size: f64, p: u8| {
+        pos + (area - size).max(0.0) * f64::from(p.min(100)) / 100.0
+    };
+    (
+        along(area_pos.0, area_size.0, window.0, percent.0),
+        along(area_pos.1, area_size.1, window.1, percent.1),
+    )
+}
+
 /// 행동에 영향을 주는 바깥 상황.
 #[derive(Clone, Copy, Debug)]
 pub struct Env {
@@ -422,6 +434,15 @@ mod tests {
         assert_eq!(pet.behavior(), Behavior::Sleep);
         step(&mut pet, &frame(0.0, AWAKE));
         assert_eq!(pet.behavior(), Behavior::Idle);
+    }
+
+    #[test]
+    fn percent_position_stays_inside_the_area() {
+        let at = |window, percent| percent_pos((10.0, 36.0), (800.0, 444.0), window, percent);
+        assert_eq!(at((200.0, 200.0), (0, 0)), (10.0, 36.0));
+        assert_eq!(at((200.0, 200.0), (50, 100)), (310.0, 280.0));
+        assert_eq!(at((200.0, 200.0), (100, 100)), (610.0, 280.0));
+        assert_eq!(at((900.0, 900.0), (100, 100)), (10.0, 36.0)); // 창이 더 큰 경우
     }
 
     #[test]

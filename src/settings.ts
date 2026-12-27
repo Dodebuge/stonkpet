@@ -20,6 +20,7 @@ interface Pet {
   character: string;
   quoteProvider: string;
   basis: { mode: string; startPrice: string; currency: string; holdingsProvider: string | null };
+  fixedPosition?: [number, number];
 }
 interface Settings {
   pets: Pet[];
@@ -147,6 +148,8 @@ function fillPet() {
   $("basisMode").value = pet.basis.mode;
   $("holdingsProvider").value = pet.basis.holdingsProvider === pet.quoteProvider ? "" : (pet.basis.holdingsProvider ?? "");
   $("startPrice").value = pet.basis.startPrice;
+  $("fixedX").value = pet.fixedPosition?.[0].toString() ?? "";
+  $("fixedY").value = pet.fixedPosition?.[1].toString() ?? "";
   fillCharacter();
 }
 
@@ -206,6 +209,9 @@ function readForm() {
   pet.basis.holdingsProvider = $("holdingsProvider").value || null;
   pet.basis.startPrice = $("startPrice").value.trim();
   pet.basis.currency = pet.market === "kr" ? "KRW" : "USD";
+  const [x, y] = [$("fixedX").value, $("fixedY").value];
+  // 한쪽만 적으면 가로는 가운데, 세로는 맨 아래로 본다.
+  pet.fixedPosition = x || y ? [Number(x || 50), Number(y || 100)] : undefined;
   next.characters[pet.character] = readCharacter();
   next.dream.basis = $("dreamBasis").value;
   next.ui.openSessions = $("openSessions").value;
@@ -322,6 +328,7 @@ $("addPet").addEventListener("click", () =>
     readForm();
     const pet = structuredClone(settings.pets[current]);
     pet.id = freeName("pet", settings.pets.map((p) => p.id));
+    pet.fixedPosition = undefined; // 같은 자리에 겹치지 않게 한다
     settings.pets.push(pet);
     await showPet(settings.pets.length - 1);
     say("종목 코드와 시작가를 바꾸고 저장하세요");

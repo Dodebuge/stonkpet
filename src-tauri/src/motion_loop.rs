@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{Duration, Instant};
 use stockpet_core::behavior::Behavior;
-use stockpet_core::motion::{Bounds, Frame};
+use stockpet_core::motion::{percent_pos, Bounds, Frame};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -30,6 +30,8 @@ type Point = (f64, f64);
 #[derive(Default)]
 struct Shown {
     placed: Option<PhysicalPosition<i32>>,
+    /// 이미 옮겨 놓은 고정 위치 설정.
+    fixed_at: Option<(u8, u8)>,
     ignoring: bool,
     view: Option<View>,
     hidden: bool,
@@ -175,6 +177,8 @@ fn step(
 ) -> Option<Stepped> {
     let mut inner = state.lock();
     let do_not_disturb = inner.do_not_disturb;
+    let config = inner.settings.pets.iter().find(|p| p.id == id);
+    let fixed_position = config.and_then(|p| p.fixed_position);
     let pet = inner.pet(id)?;
     let fixed = pet.pet.is_fixed();
     if fixed && pet.pet.behavior() != Behavior::Drag {
@@ -205,6 +209,7 @@ fn step(
     if (dragging || !fixed) && shown.placed != Some(target) && window.set_position(target).is_ok() {
         shown.placed = Some(target);
     }
+    place_fixed(window, shown, place, fixed_position, fixed, dragging);
     if !dragging {
         let want = do_not_disturb || over.map_or(shown.ignoring && cursor.is_some(), |on| !on);
         // Linux에서는 표시한 적 없는 창에 클릭 통과를 설정하면 tao가 패닉하므로 표시된 뒤에 한다.
@@ -223,6 +228,36 @@ fn step(
         moving,
         hovering: over == Some(true) && !dragging && !do_not_disturb,
     })
+}
+
+/// 고정 모드의 캐릭터를 설정한 자리로 옮긴다. 시작할 때와 설정이 바뀔 때만 옮기고, 사용자가
+/// 끌었으면 놓은 자리를 따른다. 창 관리자가 창을 띄우며 옮길 수 있어 도착할 때까지 다시 한다.
+fn place_fixed(
+    window: &WebviewWindow,
+    shown: &mut Shown,
+    place: &Place,
+    want: Option<(u8, u8)>,
+    fixed: bool,
+    dragging: bool,
+) {
+    let Some(percent) = want.filter(|_| !dragging) else {
+        shown.fixed_at = want;
+        return;
+    };
+    if !fixed
+        || shown.fixed_at == want
+        || platform::fixed_mode_reason().is_some()
+        || !window.is_visible().unwrap_or(false)
+    {
+        return;
+    }
+    let (x, y) = percent_pos(place.area_pos, place.area_size, place.size, percent);
+    if (place.actual.0 - x).abs() < 2.0 && (place.actual.1 - y).abs() < 2.0 {
+        shown.fixed_at = want;
+    } else {
+        // 실패하면 다음 프레임에 다시 시도한다.
+        let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    }
 }
 
 /// 말풍선을 캐릭터 머리 위 가운데에 둔다. 위쪽이 모자라면 화면 안으로 밀어 넣는다.
