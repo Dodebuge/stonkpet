@@ -8,6 +8,7 @@
 //! 캐릭터 창은 하나마다 `pet:<id>`라는 이름으로 만든다. 설정 창은 열 때 만들고 닫으면 없애서 평소 메모리를 쓰지 않는다.
 
 use crate::images::CharacterSet;
+use crate::platform;
 use crate::state::AppState;
 use std::collections::BTreeMap;
 use tauri::{
@@ -33,6 +34,7 @@ pub fn create(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     let config = windows.iter().find(|w| w.label == template);
     let mut config = config.ok_or(tauri::Error::WindowNotFound)?.clone();
     config.label = label.into();
+    config.resizable |= template == "pet" && platform::RESIZABLE_PETS;
     WebviewWindowBuilder::from_config(app, &config)?.build()
 }
 
@@ -68,6 +70,7 @@ fn resize_pet(window: &WebviewWindow, display_size: u32) {
         let (old, pos) = (window.outer_size()?, window.outer_position()?);
         let new: PhysicalSize<u32> =
             LogicalSize::new(display_size, display_size).to_physical(window.scale_factor()?);
+        platform::lock_size(window, new)?;
         if new == old {
             return Ok(());
         }

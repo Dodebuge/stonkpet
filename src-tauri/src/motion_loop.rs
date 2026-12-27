@@ -30,8 +30,8 @@ type Point = (f64, f64);
 #[derive(Default)]
 struct Shown {
     placed: Option<PhysicalPosition<i32>>,
-    /// 이미 옮겨 놓은 고정 위치 설정.
-    fixed_at: Option<(u8, u8)>,
+    /// 사용자가 끌어 옮겨서 더는 따르지 않는 고정 위치 설정.
+    left_from: Option<(u8, u8)>,
     ignoring: bool,
     view: Option<View>,
     hidden: bool,
@@ -230,8 +230,9 @@ fn step(
     })
 }
 
-/// 고정 모드의 캐릭터를 설정한 자리로 옮긴다. 시작할 때와 설정이 바뀔 때만 옮기고, 사용자가
-/// 끌었으면 놓은 자리를 따른다. 창 관리자가 창을 띄우며 옮길 수 있어 도착할 때까지 다시 한다.
+/// 고정 모드의 캐릭터를 설정한 자리에 둔다. 사용자가 끌었으면 설정이 바뀔 때까지 놓은 자리를
+/// 따른다. 창 관리자가 창을 띄우며 옮기거나 크기가 늦게 정해질 수 있어, 한 번 도착한 뒤에도
+/// 벗어나면 다시 옮긴다.
 fn place_fixed(
     window: &WebviewWindow,
     shown: &mut Shown,
@@ -240,21 +241,18 @@ fn place_fixed(
     fixed: bool,
     dragging: bool,
 ) {
-    let Some(percent) = want.filter(|_| !dragging) else {
-        shown.fixed_at = want;
+    if dragging {
+        shown.left_from = want;
+    }
+    let Some(percent) = want.filter(|_| fixed && shown.left_from != want) else {
         return;
     };
-    if !fixed
-        || shown.fixed_at == want
-        || platform::fixed_mode_reason().is_some()
-        || !window.is_visible().unwrap_or(false)
-    {
+    if platform::fixed_mode_reason().is_some() {
         return;
     }
     let (x, y) = percent_pos(place.area_pos, place.area_size, place.size, percent);
-    if (place.actual.0 - x).abs() < 2.0 && (place.actual.1 - y).abs() < 2.0 {
-        shown.fixed_at = want;
-    } else {
+    let there = (place.actual.0 - x).abs() < 2.0 && (place.actual.1 - y).abs() < 2.0;
+    if !there && window.is_visible().unwrap_or(false) {
         // 실패하면 다음 프레임에 다시 시도한다.
         let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
     }

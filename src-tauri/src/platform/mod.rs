@@ -29,6 +29,21 @@ pub fn fixed_mode_reason() -> Option<&'static str> {
     None
 }
 
+/// GTK는 `resizable: false`인 창을 웹뷰의 기본 크기(200px)로 늘리므로, Linux에서는 크기를 바꿀 수
+/// 있는 창으로 만들고 [`lock_size`]로 최소와 최대를 같게 묶는다.
+pub const RESIZABLE_PETS: bool = cfg!(target_os = "linux");
+
+pub fn lock_size(
+    window: &tauri::WebviewWindow,
+    size: tauri::PhysicalSize<u32>,
+) -> tauri::Result<()> {
+    if RESIZABLE_PETS {
+        window.set_min_size(Some(size))?;
+        window.set_max_size(Some(size))?;
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[path = "fullscreen_windows.rs"]
 mod fullscreen;
