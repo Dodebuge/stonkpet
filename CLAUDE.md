@@ -20,7 +20,13 @@
 ## 실행
 
 - 개발 실행: `npm install` 후 `npm run tauri dev` (RustRover: `.run/`의 "Tauri Dev")
-- 검사: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, `npm run build`
+- 검사 (CI와 같은 순서, `npm run build`를 먼저): `npm run build`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
+
+## 실행해 본 OS
+
+- Windows 11: 주요 동작 확인 (`docs/platform-results.md`)
+- Raspberry Pi 4 (Debian 13, labwc): 실행, 캐릭터 크기, 고정 위치만 확인
+- Ubuntu, macOS: 미확인. macOS는 CI와 설치 파일에서도 뺐다.
 
 ## 스킬
 
